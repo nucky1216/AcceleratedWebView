@@ -1,0 +1,33 @@
+# UE5 Build & Intermediate Artifacts
+Intermediate/
+DerivedDataCache/
+Saved/
+
+# Ignore all binaries by default, except the lightweight standalone CEF 128 Host executable
+Binaries/*
+!Binaries/Win64/
+Binaries/Win64/*
+!Binaries/Win64/CEF128Host/
+Binaries/Win64/CEF128Host/*
+!Binaries/Win64/CEF128Host/AcceleratedWebViewHost.exe
+
+# Exclude heavy CEF 128 runtime (~330MB) if copied locally; see README for setup
+Binaries/Win64/CEF128Runtime/
+
+# Compiler / Debug / IDE files
+*.pdb
+*.obj
+*.lib
+*.exp
+*.ilk
+*.iobj
+*.ipdb
+*.tlog
+*.log
+*.tmp
+.vs/
+.vscode/
+*.user
+*.suo
+*.sln
+*.vcxproj*

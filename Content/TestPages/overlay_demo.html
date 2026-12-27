@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>AcceleratedWebView 4K Transparent HUD Demo</title>
+<style>
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100vw;
+    height: 100vh;
+    overflow: hidden;
+    background: transparent !important;
+    font-family: "Segoe UI", "Microsoft YaHei", sans-serif;
+    user-select: none;
+    pointer-events: none;
+  }
+
+  /* Translucent edge vignette explicitly marked pointer-events:none + data-ue-passthrough="true"
+     to verify CSS-cooperative passthrough even where alpha > 0 */
+  .passthrough-vignette {
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    background: radial-gradient(circle at center, rgba(0,0,0,0) 62%, rgba(8, 22, 38, 0.32) 100%);
+  }
+
+  .hud-topbar {
+    position: fixed;
+    top: 20px;
+    left: 24px;
+    right: 24px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    pointer-events: none;
+  }
+
+  .hud-card {
+    pointer-events: auto;
+    background: rgba(14, 24, 38, 0.84);
+    border: 1px solid rgba(56, 189, 248, 0.45);
+    border-radius: 12px;
+    padding: 12px 18px;
+    color: #e6f4ff;
+    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.35);
+  }
+
+  .title-badge {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+
+  .pulse-dot {
+    width: 11px;
+    height: 11px;
+    border-radius: 50%;
+    background: #22d3ee;
+    box-shadow: 0 0 12px #22d3ee;
+    animation: pulse 1.2s ease-in-out infinite;
+  }
+
+  @keyframes pulse {
+    0%, 100% { transform: scale(1); opacity: 1; }
+    50% { transform: scale(1.45); opacity: 0.55; }
+  }
+
+  .fps-num {
+    font-size: 22px;
+    font-weight: 700;
+    color: #38bdf8;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .side-panel {
+    position: fixed;
+    right: 24px;
+    top: 96px;
+    width: 300px;
+    pointer-events: auto;
+  }
+
+  .btn {
+    width: 100%;
+    margin-top: 10px;
+    padding: 10px 14px;
+    border-radius: 8px;
+    border: 1px solid rgba(56, 189, 248, 0.55);
+    background: linear-gradient(135deg, rgba(14, 116, 144, 0.85), rgba(2, 132, 199, 0.85));
+    color: #fff;
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: transform 0.12s ease, filter 0.12s ease;
+  }
+  .btn:hover {
+    filter: brightness(1.18);
+    transform: translateY(-1px);
+  }
+  .btn:active {
+    transform: translateY(1px);
+  }
+
+  .passthrough-badge {
+    position: fixed;
+    bottom: 24px;
+    left: 24px;
+    padding: 10px 16px;
+    border-radius: 10px;
+    background: rgba(16, 185, 129, 0.28);
+    border: 1px dashed rgba(52, 211, 153, 0.75);
+    color: #d1fae5;
+    font-size: 13px;
+    pointer-events: none;
+  }
+
+  #waveCanvas {
+    width: 100%;
+    height: 64px;
+    display: block;
+    margin-top: 8px;
+    border-radius: 6px;
+    background: rgba(5, 12, 22, 0.65);
+  }
+
+  .log-box {
+    margin-top: 10px;
+    font-size: 12px;
+    color: #93c5fd;
+    max-height: 76px;
+    overflow-y: auto;
+    line-height: 1.45;
+  }
+</style>
+</head>
+<body>
+  <div class="passthrough-vignette" data-ue-passthrough="true"></div>
+
+  <div class="hud-topbar">
+    <div class="hud-card title-badge">
+      <div class="pulse-dot"></div>
+      <div>
+        <div style="font-size:15px;font-weight:700;">AcceleratedWebView · CEF 128 GPU 共享纹理</div>
+        <div style="font-size:12px;color:#94a3b8;">中央透明区域直接点击/拖拽旋转 UE 3D 画面 · 零延迟穿透</div>
+      </div>
+    </div>
+
+    <div class="hud-card" style="text-align:right;">
+      <div class="fps-num"><span id="jsFps">--</span> FPS</div>
+      <div style="font-size:11px;color:#94a3b8;" id="viewportInfo">Viewport: --</div>
+    </div>
+  </div>
+
+  <div class="hud-card side-panel">
+    <div style="font-size:14px;font-weight:700;margin-bottom:4px;">交互与 4K 动画流畅度自检</div>
+    <canvas id="waveCanvas" width="264" height="64"></canvas>
+    <button class="btn" id="btnPing">发送 JSON 消息给 UE (window.ue5)</button>
+    <input id="txtInput" type="text" placeholder="测试输入框键盘焦点..." style="width:calc(100% - 16px);margin-top:10px;padding:8px;border-radius:6px;border:1px solid rgba(148,163,184,0.4);background:rgba(15,23,42,0.9);color:#fff;outline:none;" />
+    <div class="log-box" id="logBox">等待交互...</div>
+  </div>
+
+  <div class="passthrough-badge" data-ue-passthrough="true">
+    此半透明提示框设置了 pointer-events: none + data-ue-passthrough="true"，鼠标可直接穿透操作背后的 UE 场景！
+  </div>
+
+<script>
+  const fpsEl = document.getElementById('jsFps');
+  const vpEl = document.getElementById('viewportInfo');
+  const logEl = document.getElementById('logBox');
+  const canvas = document.getElementById('waveCanvas');
+  const ctx = canvas.getContext('2d');
+
+  let frames = 0;
+  let lastTime = performance.now();
+  let phase = 0;
+  let clickCount = 0;
+
+  function appendLog(text) {
+    const line = document.createElement('div');
+    line.textContent = text;
+    logEl.prepend(line);
+  }
+
+  function renderAnim(now) {
+    frames++;
+    const dt = now - lastTime;
+    if (dt >= 500) {
+      fpsEl.textContent = ((frames * 1000) / dt).toFixed(1);
+      vpEl.textContent = `CSS ${window.innerWidth}x${window.innerHeight} @ DPR ${window.devicePixelRatio.toFixed(2)}`;
+      frames = 0;
+      lastTime = now;
+    }
+
+    phase += 0.09;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.beginPath();
+    for (let x = 0; x < canvas.width; x++) {
+      const y = 32 + Math.sin(x * 0.06 + phase) * 18 + Math.cos(x * 0.025 - phase * 1.3) * 8;
+      if (x === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    ctx.strokeStyle = '#38bdf8';
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+    requestAnimationFrame(renderAnim);
+  }
+  requestAnimationFrame(renderAnim);
+
+  document.getElementById('btnPing').addEventListener('click', () => {
+    clickCount++;
+    const payload = { clickCount, ts: Date.now(), width: window.innerWidth, height: window.innerHeight };
+    if (window.ue5) {
+      window.ue5('DemoPing', payload);
+      appendLog(`[-> UE] DemoPing #${clickCount}`);
+    } else {
+      appendLog(`[Browser] DemoPing #${clickCount}`);
+    }
+  });
+
+  if (window.ue && window.ue.onMessage) {
+    window.ue.onMessage('*', (eventName, data) => {
+      appendLog(`[<- UE] ${eventName}: ${typeof data === 'string' ? data : JSON.stringify(data)}`);
+    });
+  }
+</script>
+</body>
+</html>
