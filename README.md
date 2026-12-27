@@ -25,31 +25,130 @@
 
 ```text
 AcceleratedWebView/
-├── AcceleratedWebView.uplugin                  # PostConfigInit (RHI) + Default (UMG/Slate)
-├── Binaries/Win64/CEF128Host/
-│   └── AcceleratedWebViewHost.exe              # 预编译独立 CEF 128 宿主可执行文件
-├── Content/TestPages/overlay_demo.html         # 4K 透明穿透与双向 JS 通信测试页
+├── AcceleratedWebView.uplugin                     # PostConfigInit (RHI) + Default (UMG/Slate)
+├── Binaries/Win64/
+│   ├── CEF128Host/
+│   │   └── AcceleratedWebViewHost.exe             # 独立 CEF 128 浏览器宿主与 GPU 桥接进程 (~885 KB，已纳入 Git)
+│   └── CEF128Runtime/                             # [按需下载，不入普通 Git] CEF 128 运行时动态库 (~333 MB)
+├── Content/TestPages/overlay_demo.html            # 4K 透明穿透与双向 JS 通信测试页
 ├── Docs/
-│   ├── 高性能共享纹理WebView插件设计方案.md       # 架构与跨进程共享纹理设计方案
+│   ├── 高性能共享纹理WebView插件设计方案.md          # 架构与跨进程共享纹理设计方案
 │   └── 高性能共享纹理WebView插件问题排查与工程复盘.md # 9 类实机排错与防复发规范
+├── Scripts/
+│   └── SetupCefRuntime.ps1                        # CEF 128 动态库一键下载 / 校验 / 复制脚本
 └── Source/
-    ├── AcceleratedWebViewCommon/               # 跨进程 IPC / 共享内存 POD 协议
-    ├── AcceleratedWebViewRHI/                  # D3D12 / D3D11 / Vulkan 共享纹理导入与 UTexture
-    ├── AcceleratedWebView/                     # Subsystem、Slate、UMG 控件、Settings 与自动化测试
-    └── AcceleratedWebViewHost/                 # 纯 Win32 + D3D12/D3D11 + CEF 128 宿主源码与 BuildHost.ps1
+    ├── AcceleratedWebViewCommon/                  # 跨进程 IPC / 共享内存 POD 协议
+    ├── AcceleratedWebViewRHI/                     # D3D12 / D3D11 / Vulkan 共享纹理导入与 UTexture
+    ├── AcceleratedWebView/                        # Subsystem、Slate、UMG 控件、Settings 与自动化测试
+    └── AcceleratedWebViewHost/                    # 纯 Win32 + D3D12/D3D11 + CEF 128 宿主源码与 BuildHost.ps1
 ```
+
+---
+
+## 核心组件说明：`AcceleratedWebViewHost.exe` 的作用是什么？
+
+`AcceleratedWebViewHost.exe` 是本插件专门拆出的**独立浏览器守护与 GPU 共享纹理桥接进程**（可理解为“替 UE 5.3 专门运行 Chromium 128 并把画面直接通过显存零拷贝递给 UE 的无头浏览器外壳”），承担 4 项不可替代的职责：
+
+1. **隔离 UE 5.3 内置的 CEF 90（解决 `libcef.dll` 冲突）**：UE 5.3 编辑器启动时主进程已加载旧版 CEF 90，无法在同进程再加载支持 GPU 共享纹理的 CEF 128；拆成独立进程并用 `/DELAYLOAD:libcef.dll` 延迟加载，实现零修改 UE 5.3 引擎源码。
+2. **驱动 Chromium 128 GPU 硬件加速渲染与显存零拷贝桥接**：接收 CEF 128 `OnAcceleratedPaint` 吐出的 DXGI 共享纹理，在同一张显卡（相同 Adapter LUID）上通过 D3D11 `CopyResource` 整帧拷入 D3D12 双缓冲共享纹理，再用 Win32 `DuplicateHandle` 将显存句柄零拷贝交给 UE（支持 UE 的 D3D12 / D3D11 / Vulkan 三种 RHI 直接采样）。
+3. **在 GPU 侧完成 1/8 Alpha 透明掩码计算**：通过 `RWStructuredBuffer<uint>` Compute Shader 将整帧透明度直接压缩打包为 1-bit 位图（4K 仅 16 KB）写入共享内存，并运行 V8 注入脚本同步 CSS `pointer-events` 命中态，使 UE 主进程做到 `O(1)` 零延迟透明穿透。
+4. **独立原生消息泵 + 崩溃/退出自动回收**：运行独立 `CefRunMessageLoop()`，网页加载与 JS 执行完全不受 UE 主线程帧率拖累；自带 `--parent-pid` Watchdog，UE 关闭或异常退出时自动清理自身及所有 Chromium 子进程，不留僵尸进程。
+
+---
+
+## 依赖配置指南（必读）
+
+### 1. 运行时必须依赖：CEF 128 动态库（解压 `332.94 MB`，发布压缩包 `140.04 MB`）
+
+本插件运行期依赖 **CEF `128.4.13+chromium-128.0.6613.138`** 的动态库与资源文件（共 70 个文件，其中 `libcef.dll` 单文件达 `228.88 MB`，超过 GitHub 普通仓库 100 MB 单文件限制，因此通过 **GitHub Release 附件 + 一键脚本** 分发，零费用、不爆 Git 流量）。
+
+- **GitHub Release 附件（`v1.0.0`）**：
+  - 文件名：`CEF128Runtime-128.4.13-win64.zip`（`140.04 MB`）
+  - 下载地址：`https://github.com/nucky1216/AcceleratedWebView/releases/download/v1.0.0/CEF128Runtime-128.4.13-win64.zip`
+  - SHA-256：`EE69CF0468479EA78DC603FFD137DAF68CB6D06635738330760959314697ECCF`
+
+#### 必需核心文件清单
+运行时目录根目录下至少应包含以下文件及 `Resources/locales/`（或 `locales/`）子目录：
+- `libcef.dll`（`228.88 MB`）、`chrome_elf.dll`、`libEGL.dll`、`libGLESv2.dll`、`d3dcompiler_47.dll`、`dxcompiler.dll`、`dxil.dll`、`vk_swiftshader.dll`
+- `icudtl.dat`、`v8_context_snapshot.bin`、`resources.pak`、`chrome_100_percent.pak`、`chrome_200_percent.pak`
+- `locales/`（或 `Resources/locales/`，含 `zh-CN.pak` / `en-US.pak` 等）
+
+#### 插件运行时自动查找优先级（从高到低）
+插件启动 `AcceleratedWebViewHost.exe` 时会自动按以下顺序查找 CEF 128 动态库，命中任一项即可直接运行：
+
+1. **项目设置自定义路径**（最高优先级覆盖）：
+   - 在 UE 编辑器打开 **`Project Settings → Plugins → Accelerated WebView → Custom Cef 128 Runtime Dir`**，填入 CEF 128 动态库所在目录（如内网共享路径或本地自定义目录）。
+2. **插件内置运行时目录（推荐用于分发与无 UE 5.8 的机器）**：
+   - 将 CEF 128 运行时放入：`Plugins/AcceleratedWebView/Binaries/Win64/CEF128Runtime/`（该目录已在 `.gitignore` 中忽略，不会污染 Git）。
+3. **本机 UE 5.8 引擎自动复用（开发机零拷贝）**：
+   - 若本机已安装 UE 5.8（默认探测 `F:/UnrealEngine/UE_5.8`、`C:/Program Files/Epic Games/UE_5.8`、`D:/UnrealEngine/UE_5.8` 等路径下的 `Engine/Binaries/ThirdParty/CEF3/Win64/128.4.13+...`），无需任何拷贝即可自动复用。
+
+#### 获取与配置方式
+
+- **方式 A：一键脚本自动配置（推荐，拉库后直接跑一次）**
+  ```powershell
+  # 1) 默认全自动：优先检测本机 UE 5.8 本地复制；若未安装 UE 5.8 则自动从 GitHub Release (v1.0.0) 下载、校验 SHA-256 并解压至 Binaries/Win64/CEF128Runtime/
+  powershell -NoProfile -ExecutionPolicy Bypass -File "Plugins/AcceleratedWebView/Scripts/SetupCefRuntime.ps1"
+
+  # 2) 强制走 GitHub Release 下载（跳过本机 UE 5.8 探测）
+  powershell -NoProfile -ExecutionPolicy Bypass -File "Plugins/AcceleratedWebView/Scripts/SetupCefRuntime.ps1" -PreferDownload
+
+  # 3) 从本地已下载的压缩包解压（自动校验 SHA-256）
+  powershell -NoProfile -ExecutionPolicy Bypass -File "Plugins/AcceleratedWebView/Scripts/SetupCefRuntime.ps1" -FromZip "D:\Downloads\CEF128Runtime-128.4.13-win64.zip"
+
+  # 4) 从指定本地目录或内网共享目录复制
+  powershell -NoProfile -ExecutionPolicy Bypass -File "Plugins/AcceleratedWebView/Scripts/SetupCefRuntime.ps1" -FromLocalDir "\\Server\Share\CEF128Runtime"
+  ```
+- **方式 B：从官方 Spotify CEF Builds 获取对应版本**
+  - 如需自行获取官方原包，可从 [CEF Automated Builds](https://cef-builds.spotifycdn.com/index.html) 下载 Windows 64-bit **`128.4.13+ge76af7e+chromium-128.0.6613.138`** 的 Standard/Minimal Distribution，将其 `Release/` 与 `Resources/` 下全部文件合并放入 `Plugins/AcceleratedWebView/Binaries/Win64/CEF128Runtime/`。
+- **方式 C：私有团队改用 Git LFS 随仓库拉取（可选）**
+  - 若使用自建 GitLab 或已购 GitHub LFS 流量包，可手动移除 `.gitignore` 中的 `Binaries/Win64/CEF128Runtime/` 并执行：
+    ```powershell
+    git lfs install
+    git lfs track "Binaries/Win64/CEF128Runtime/**"
+    ```
+  - *注：GitHub 免费账号 LFS 仅有 1 GB 存储与 1 GB/月流量，333 MB 动态库拉取 3 次即耗尽月度配额，公开/个人仓库优先推荐使用方式 A（GitHub Release + 一键脚本）。*
+
+---
+
+### 2. 关于 `Binaries/` 目录的 Git 忽略策略说明
+
+本仓库的 `.gitignore` 对 `Binaries/` 采取精确分治，**并非丢弃所有二进制**：
+
+| 路径 | 体积 | 是否纳入 Git | 说明 |
+| :--- | :---: | :---: | :--- |
+| `Binaries/Win64/CEF128Host/AcceleratedWebViewHost.exe` | ~885 KB | **是** | 预编译独立宿主；免去普通开发者本地配置 CEF 128 SDK 头文件重编宿主 |
+| `Binaries/Win64/UnrealEditor-AcceleratedWebView*.dll` / `.pdb` | ~122 MB | **否** | UE 插件编译派生产物，强绑定具体 UE 5.3 小版本与编译器 ABI；打开项目或运行 UBT 时自动从 `Source/` 编译生成 |
+| `Binaries/Win64/CEF128Runtime/` | ~333 MB | **否** | `libcef.dll`（228.88 MB）超过 GitHub 100 MB 单文件限制，按上文第 1 节方式配置 |
+
+---
+
+### 3. 游戏打包（Shipping / Development Package）依赖自动内置
+
+在 [AcceleratedWebView.Build.cs](Source/AcceleratedWebView/AcceleratedWebView.Build.cs) 中已自动配置 `RuntimeDependencies`：
+- 打包非编辑器目标（`!Target.bBuildEditor`）时，UBT 会自动将 `CEF128Host/AcceleratedWebViewHost.exe` 以及 `Binaries/Win64/CEF128Runtime/`（若未放置则自动回退读取本地 UE 5.8 CEF 128 目录）一并打包进输出目录；
+- 最终打包出的成品 `.exe` **完全自包含，目标用户机器无需安装任何 UE 5.8 或浏览器运行环境**。
+
+---
+
+### 4. 修改宿主源码后的重编依赖（仅二次开发 Host 时需要）
+
+仅当你修改了 `Source/AcceleratedWebViewHost/` 下的 C++ 代码时，才需要重编 `AcceleratedWebViewHost.exe`：
+- **依赖环境**：Visual Studio 2022/2026（MSVC x64 + Windows 10/11 SDK）+ CEF 128 C++ 头文件与 `libcef.lib` / `libcef_dll_wrapper.lib`（默认复用 UE 5.8 `Engine/Source/ThirdParty/CEF3/cef_binary_128.4.13+...`）。
+- **一键构建命令**：
+  ```powershell
+  powershell -NoProfile -ExecutionPolicy Bypass -File "Plugins/AcceleratedWebView/Source/AcceleratedWebViewHost/BuildHost.ps1"
+  ```
 
 ---
 
 ## 快速接入指南
 
-### 1. 准备 CEF 128 Runtime
-插件默认自动定位以下任一路径中的 CEF 128 运行时（无需将 ~330 MB 二进制提交到仓库）：
-1. 插件内置目录：`Plugins/AcceleratedWebView/Binaries/Win64/CEF128Runtime/`（打包分发推荐）；
-2. 项目设置覆盖：`Project Settings → Plugins → Accelerated WebView → Custom Cef 128 Runtime Dir`；
-3. 自动探测本机已安装的 UE 5.8 CEF 128 目录（如 `F:/UnrealEngine/UE_5.8/Engine/Binaries/ThirdParty/CEF3/Win64/128.4.13+...`）。
-
-### 2. 在项目 `.uproject` 中启用插件
+### 1. 作为子模块引入 UE 5.3 项目
+```powershell
+git submodule add -b main git@github.com:nucky1216/AcceleratedWebView.git Plugins/AcceleratedWebView
+```
+并在项目 `.uproject` 的 `Plugins` 数组中添加：
 ```json
 {
   "Name": "AcceleratedWebView",
@@ -57,30 +156,36 @@ AcceleratedWebView/
 }
 ```
 
+### 2. 编译插件（或直接双击 `.uproject` 触发自动编译）
+```powershell
+& "<UE_5.3>\Engine\Build\BatchFiles\Build.bat" <ProjectName>Editor Win64 Development -Project="<ProjectPath>.uproject" -WaitMutex
+```
+
 ### 3. 在全局 UMG 蓝图中使用
 1. 在 UMG 设计器 Palette 搜索 **`Accelerated WebView`**，拖入 `CanvasPanel` 并设置为全屏锚定（`Anchors = Fullscreen`，Offsets 归零）。
-2. 在事件图表中连接 **`Event Construct` → `LoadURL`**（**不要**连接 `Event Pre Construct`）。
-3. 前端页面将透明背景与布局容器设为 `background: transparent; pointer-events: none;`，在可交互卡片上设置 `pointer-events: auto;` 即可自动实现透明穿透与控件防拖拽冲突。
+2. 在事件图表中连接 **`Event Construct` → `LoadURL`**（**切勿**连接 `Event Pre Construct`，插件已内置 `PendingUrl` 缓存，也无需加 `Delay`）。
+3. 前端页面将透明背景与布局容器设为 `background: transparent; pointer-events: none;`，在可交互卡片上设置 `pointer-events: auto;` 即可自动实现：
+   - 透明区域零延迟鼠标穿透操作 UE 3D 场景；
+   - 前端控件区域左/右键拖拽与滚轮滚动完全屏蔽底层 3D 场景交互。
 
-### 4. 可选：重新编译独立宿主与运行自动化测试
-```powershell
-# 1) 重新编译 CEF 128 独立宿主（需本机存在 UE 5.8 CEF 128 SDK 与 MSVC）
-powershell -NoProfile -ExecutionPolicy Bypass -File "Plugins/AcceleratedWebView/Source/AcceleratedWebViewHost/BuildHost.ps1"
-
-# 2) 运行 DX12 + D3D Debug Layer 全套自动化回归（含 4K Resize 与 Alpha+CSS 命中探针）
-& "<UE_5.3>\Engine\Binaries\Win64\UnrealEditor-Cmd.exe" "<Project>.uproject" -d3d12 -d3ddebug -ExecCmds="Automation RunTests AcceleratedWebView.; Quit" -Unattended -NoSplash -NoSound -NoPause -Log
-```
+### 4. DX12 渲染配置注意事项（UE 5.3 重要提示）
+- 若项目原先使用 Vulkan 切换至 DX12（`DefaultGraphicsRHI_DX12`），请检查 `Config/DefaultEngine.ini` 中的实验性选项 **`r.OIT.SortedPixels`**——在 UE 5.3 DX12 下该选项容易导致 `Translucency::OITCombine` 触发 `DXGI_ERROR_DEVICE_HUNG` GPU 崩溃（Vulkan 下该项本就未启用），建议保持 `r.OIT.SortedPixels=False`。
 
 ---
 
-## 运行时调试 CVar
+## 运行时调试 CVar 与自动化测试
 
 | CVar | 默认值 | 说明 |
-| :--- | :--- | :--- |
+| :--- | :---: | :--- |
 | `awv.UseGpuSharedTexture` | `1` | `1`: GPU 共享纹理；`0`: 强制 CPU 共享内存回退（A/B 对比性能） |
 | `awv.WebRenderScale` | `0.0` | `> 0` 时全局覆盖网页渲染分辨率缩放（如 `0.5` ~ `1.0`） |
 | `awv.HitTestDebugOverlay` | `0` | `1`: 画面左上角叠绘实时 FPS / 拷贝微秒 / `UI BLOCK` vs `PASSTHROUGH` 状态条 |
 | `awv.LogStats` | `0` | `1`: 周期输出宿主帧率与拷贝耗时至 Output Log |
+
+运行 DX12 + D3D12 Debug Validation Layer 全套自动化回归（含 4K Resize 与 Alpha+CSS 混合命中探针校验）：
+```powershell
+& "<UE_5.3>\Engine\Binaries\Win64\UnrealEditor-Cmd.exe" "<ProjectPath>.uproject" -d3d12 -d3ddebug -ExecCmds="Automation RunTests AcceleratedWebView.; Quit" -Unattended -NoSplash -NoSound -NoPause -Log
+```
 
 ---
 
