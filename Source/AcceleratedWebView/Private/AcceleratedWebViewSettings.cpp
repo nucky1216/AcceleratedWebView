@@ -54,11 +54,19 @@ FString UAcceleratedWebViewSettings::ResolveHostExecutablePath() const
 {
 	if (const TSharedPtr<IPlugin> Plugin = IPluginManager::Get().FindPlugin(TEXT("AcceleratedWebView")))
 	{
-		const FString ExePath = FPaths::ConvertRelativePathToFull(
-			FPaths::Combine(Plugin->GetBaseDir(), TEXT("Binaries/Win64/CEF128Host/AcceleratedWebViewHost.exe")));
-		if (FPaths::FileExists(ExePath))
+		const FString BaseDir = Plugin->GetBaseDir();
+		// Prefer Git-tracked Source/Prebuilt path in Editor/dev, and support staged Binaries/Win64/CEF128Host in packaged builds.
+		const TArray<FString> CandidatePaths = {
+			FPaths::Combine(BaseDir, TEXT("Source/AcceleratedWebViewHost/Prebuilt/Win64/AcceleratedWebViewHost.exe")),
+			FPaths::Combine(BaseDir, TEXT("Binaries/Win64/CEF128Host/AcceleratedWebViewHost.exe"))
+		};
+		for (const FString& Candidate : CandidatePaths)
 		{
-			return ExePath;
+			const FString FullPath = FPaths::ConvertRelativePathToFull(Candidate);
+			if (FPaths::FileExists(FullPath))
+			{
+				return FullPath;
+			}
 		}
 	}
 	return FString();

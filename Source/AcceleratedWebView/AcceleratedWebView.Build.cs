@@ -35,10 +35,14 @@ public class AcceleratedWebView : ModuleRules
 
 		if (Target.Platform == UnrealTargetPlatform.Win64)
 		{
-			string HostExePath = Path.Combine(PluginDirectory, "Binaries", "Win64", "CEF128Host", "AcceleratedWebViewHost.exe");
-			if (File.Exists(HostExePath))
+			string PrebuiltHostExe = Path.Combine(PluginDirectory, "Source", "AcceleratedWebViewHost", "Prebuilt", "Win64", "AcceleratedWebViewHost.exe");
+			string LegacyHostExe = Path.Combine(PluginDirectory, "Binaries", "Win64", "CEF128Host", "AcceleratedWebViewHost.exe");
+			string SourceHostExe = File.Exists(PrebuiltHostExe) ? PrebuiltHostExe : (File.Exists(LegacyHostExe) ? LegacyHostExe : "");
+			if (!string.IsNullOrEmpty(SourceHostExe))
 			{
-				RuntimeDependencies.Add(HostExePath);
+				// Stage into Binaries/Win64/CEF128Host/ for packaged builds while keeping Source/Prebuilt tracked cleanly in Git.
+				string StagedHostExe = Path.Combine(PluginDirectory, "Binaries", "Win64", "CEF128Host", "AcceleratedWebViewHost.exe");
+				RuntimeDependencies.Add(StagedHostExe, SourceHostExe, StagedFileType.NonUFS);
 			}
 
 			// For packaged non-editor targets, stage bundled CEF 128 runtime automatically if present in plugin or local UE 5.8.

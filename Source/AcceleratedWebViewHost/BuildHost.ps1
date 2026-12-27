@@ -9,7 +9,7 @@ $ErrorActionPreference = "Stop"
 $HostSourceDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $PluginRoot = Resolve-Path (Join-Path $HostSourceDir "..\..")
 $CommonIncDir = Join-Path $PluginRoot "Source\AcceleratedWebViewCommon\Public"
-$OutBinDir = Join-Path $PluginRoot "Binaries\Win64\CEF128Host"
+$OutBinDir = Join-Path $HostSourceDir "Prebuilt\Win64"
 $InterDir = Join-Path $PluginRoot "Intermediate\Build\Win64\AcceleratedWebViewHost"
 
 if (-not (Test-Path $CefSdkRoot)) {
@@ -33,6 +33,7 @@ $VcVars = Join-Path $VsPath "VC\Auxiliary\Build\vcvars64.bat"
 if (-not (Test-Path $VcVars)) { throw "vcvars64.bat not found at $VcVars" }
 
 $OutExe = Join-Path $OutBinDir "AcceleratedWebViewHost.exe"
+$OutPdb = Join-Path $InterDir "AcceleratedWebViewHost.pdb"
 $SrcFiles = @(
     (Join-Path $HostSourceDir "HostGpuBridge.cpp"),
     (Join-Path $HostSourceDir "HostCefClient.cpp"),
@@ -47,7 +48,7 @@ $BatContent = @"
 @echo off
 call "$VcVars" >nul
 if errorlevel 1 exit /b 1
-cl.exe /nologo /std:c++17 /EHsc /W3 /UNICODE /D_UNICODE /DWIN32 /D_WINDOWS /DNOMINMAX /DWIN32_LEAN_AND_MEAN /DWRAPPING_CEF_SHARED $OptFlags /I"$CefSdkRoot" /I"$CommonIncDir" /I"$HostSourceDir" /Fo"$InterDir\\" /Fd"$InterDir\host.pdb" $SrcArgs /Fe"$OutExe" /link /SUBSYSTEM:WINDOWS /INCREMENTAL:NO /DEBUG /IGNORE:4099 "$CefLib" "$CefWrapperLib" delayimp.lib d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib shell32.lib user32.lib advapi32.lib ole32.lib /DELAYLOAD:libcef.dll
+cl.exe /nologo /std:c++17 /EHsc /W3 /UNICODE /D_UNICODE /DWIN32 /D_WINDOWS /DNOMINMAX /DWIN32_LEAN_AND_MEAN /DWRAPPING_CEF_SHARED $OptFlags /I"$CefSdkRoot" /I"$CommonIncDir" /I"$HostSourceDir" /Fo"$InterDir\\" /Fd"$InterDir\host.pdb" $SrcArgs /Fe"$OutExe" /link /SUBSYSTEM:WINDOWS /INCREMENTAL:NO /DEBUG /PDB:"$OutPdb" /IGNORE:4099 "$CefLib" "$CefWrapperLib" delayimp.lib d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib shell32.lib user32.lib advapi32.lib ole32.lib /DELAYLOAD:libcef.dll
 exit /b %ERRORLEVEL%
 "@
 

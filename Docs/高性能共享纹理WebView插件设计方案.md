@@ -24,13 +24,13 @@
 Plugins/AcceleratedWebView/
 ├── AcceleratedWebView.uplugin               # 双模块：AcceleratedWebViewRHI (PostConfigInit) + AcceleratedWebView (Default)
 ├── Content/TestPages/overlay_demo.html      # 4K 透明穿透与双向 JS 通信验证页
-├── Binaries/Win64/CEF128Host/               # 独立宿主输出目录（隔离不污染 UE 主进程 DLL 搜索路径）
-│   └── AcceleratedWebViewHost.exe           # /DELAYLOAD:libcef.dll，按需加载 UE 5.8 或打包后的 CEF 128 Runtime
-└── Source/
-    ├── AcceleratedWebViewCommon/            # Header-only 跨进程共享 IPC/共享内存 POD 协议（UE 与 Host 共用）
-    ├── AcceleratedWebViewRHI/               # [PostConfigInit] Vulkan 扩展注册 + D3D12/D3D11/Vulkan 共享纹理导入 + UAcceleratedWebViewTexture
-    ├── AcceleratedWebView/                  # [Default] UEngineSubsystem 宿主管理 + SAcceleratedWebView + UAcceleratedWebView + Settings + 自动化测试
-    └── AcceleratedWebViewHost/              # 纯 Win32 + D3D12/D3D11 + CEF 128 宿主工程与一键构建脚本 BuildHost.ps1
+├── Source/
+│   ├── AcceleratedWebViewCommon/            # Header-only 跨进程共享 IPC/共享内存 POD 协议（UE 与 Host 共用）
+│   ├── AcceleratedWebViewRHI/               # [PostConfigInit] Vulkan 扩展注册 + D3D12/D3D11/Vulkan 共享纹理导入 + UAcceleratedWebViewTexture
+│   ├── AcceleratedWebView/                  # [Default] UEngineSubsystem 宿主管理 + SAcceleratedWebView + UAcceleratedWebView + Settings + 自动化测试
+│   └── AcceleratedWebViewHost/              # 纯 Win32 + D3D12/D3D11 + CEF 128 宿主工程与一键构建脚本 BuildHost.ps1
+│       └── Prebuilt/Win64/
+│           └── AcceleratedWebViewHost.exe   # /DELAYLOAD:libcef.dll（放于 Source 下便于整目录忽略 Binaries/）
 ```
 
 ---
