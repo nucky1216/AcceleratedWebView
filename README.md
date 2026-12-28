@@ -196,3 +196,4 @@ git submodule add -b main git@github.com:nucky1216/AcceleratedWebView.git Plugin
 
 - [技术设计方案](Docs/高性能共享纹理WebView插件设计方案.md)
 - [问题排查与工程复盘](Docs/高性能共享纹理WebView插件问题排查与工程复盘.md)
+- [Slate IME 与低延迟悬停/Tooltip 修复执行方案（跨环境 Agent 指南）](Docs/SlateIME与低延迟Tooltip修复执行方案.md)
