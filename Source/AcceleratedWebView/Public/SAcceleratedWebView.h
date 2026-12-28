@@ -106,6 +106,8 @@ private:
 
 	void BindSessionImeDelegates();
 	void UnbindSessionImeDelegates();
+	void SubmitOrCoalesceMouseMove(const FIntPoint& CssPos, uint32 CefMods);
+	void FlushPendingMouseMoveIfNeeded();
 
 	friend class FAwvInputPreProcessor;
 
@@ -138,10 +140,13 @@ private:
 	bool bCursorOverOpaqueUi = false;
 	bool bHasKeyboardFocus = false;
 
-	// Per-frame MouseMove coalescing buffer (prevents 1000Hz gaming mice from flooding 4K Chromium input queue)
+	// Leading-edge + coalescing MouseMove buffer (0ms immediate dispatch on first move; throttles 1000Hz floods to <=250Hz)
 	bool bHasPendingMouseMove = false;
 	FIntPoint PendingMouseCssPos = FIntPoint::ZeroValue;
 	uint32 PendingMouseModifiers = 0;
+	FIntPoint LastSentMouseCssPos = FIntPoint(INT32_MIN, INT32_MIN);
+	uint32 LastSentMouseModifiers = 0;
+	double LastMouseMoveSentTimeSec = 0.0;
 
 	FAwvOnHitTestStateChanged OnHitTestStateChanged;
 };

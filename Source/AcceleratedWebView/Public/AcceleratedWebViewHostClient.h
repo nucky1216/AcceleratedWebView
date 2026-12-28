@@ -20,6 +20,7 @@ DECLARE_DELEGATE_TwoParams(FAwvOnJsMessage, const FString& /*EventName*/, const 
 DECLARE_DELEGATE_TwoParams(FAwvOnImeFocusChanged, bool /*bIsEditable*/, const FIntRect& /*ElementBounds*/);
 DECLARE_DELEGATE_ThreeParams(FAwvOnImeCompositionRangeChanged, uint32 /*SelectionFrom*/, uint32 /*SelectionTo*/, const TArray<FIntRect>& /*CharacterBounds*/);
 DECLARE_DELEGATE_TwoParams(FAwvOnImeTextSelectionChanged, uint32 /*SelectionFrom*/, uint32 /*SelectionTo*/);
+DECLARE_DELEGATE_OneParam(FAwvOnTooltipChanged, const FString& /*TooltipText*/);
 
 /**
  * Per-view proxy linking a Slate/UMG WebView to its shared-memory view header, alpha bitmask,
@@ -84,8 +85,8 @@ public:
 	/** Maps host-reported CEF cursor shape to Slate EMouseCursor::Type. */
 	EMouseCursor::Type GetCurrentSlateCursor() const;
 
-	/** Called on GameThread during Slate Tick to swap active GPU slot or upload software fallback if FrameSeq advanced. */
-	void SyncLatestFrameToTexture();
+	/** Called on GameThread during Slate Tick/Paint to swap active GPU slot or upload software fallback if FrameSeq advanced. Returns true when a new frame was bound. */
+	bool SyncLatestFrameToTexture();
 
 	/** Returns live runtime telemetry (FPS, GPU copy micros, RHI mode, resolution, etc.). */
 	FAcceleratedWebViewStats GetRuntimeStats(bool bCurrentCursorOverUi) const;
@@ -105,6 +106,7 @@ public:
 	FAwvOnImeFocusChanged OnImeFocusChanged;
 	FAwvOnImeCompositionRangeChanged OnImeCompositionRangeChanged;
 	FAwvOnImeTextSelectionChanged OnImeTextSelectionChanged;
+	FAwvOnTooltipChanged OnTooltipChanged;
 
 private:
 	friend class FAcceleratedWebViewHostManager;

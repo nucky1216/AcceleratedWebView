@@ -87,7 +87,8 @@ namespace AWVProtocol
 		HostLog = 107,
 		ImeFocusChanged = 108,
 		ImeCompositionRangeChanged = 109,
-		ImeTextSelectionChanged = 110
+		ImeTextSelectionChanged = 110,
+		TooltipChanged = 111
 	};
 
 	enum EKeyEventKind : uint32_t

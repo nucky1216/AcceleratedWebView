@@ -122,6 +122,7 @@ public:
 	virtual void OnTitleChange(CefRefPtr<CefBrowser> InBrowser, const CefString& Title) override;
 	virtual bool OnConsoleMessage(CefRefPtr<CefBrowser> InBrowser, cef_log_severity_t Level, const CefString& Message, const CefString& Source, int Line) override;
 	virtual bool OnCursorChange(CefRefPtr<CefBrowser> InBrowser, CefCursorHandle Cursor, cef_cursor_type_t Type, const CefCursorInfo& CustomCursorInfo) override;
+	virtual bool OnTooltip(CefRefPtr<CefBrowser> InBrowser, CefString& Text) override;
 
 	// CefLoadHandler
 	virtual void OnLoadingStateChange(CefRefPtr<CefBrowser> InBrowser, bool IsLoading, bool CanGoBack, bool CanGoForward) override;
@@ -145,6 +146,8 @@ private:
 	std::atomic<float> ZoomFactor{ 1.0f };
 	std::atomic<bool> bMuteAudio{ false };
 	std::atomic<bool> bAllowContextMenu{ false };
+	std::atomic<bool> bAlphaFlushScheduled{ false };
+	std::string LastTooltipUtf8;
 
 	std::unique_ptr<FHostViewSurfaceBridge> SurfaceBridge;
 	FPipeSendFunc PipeSend;

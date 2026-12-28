@@ -65,7 +65,7 @@ Win64 运行时所需的两项预编译二进制均通过 **GitHub Release (`v1.
 | Release 附件 (`v1.0.0`) | 压缩包体积 | 解压目标（自动被 `.gitignore` 忽略） | SHA-256 |
 | :--- | :---: | :--- | :--- |
 | [`CEF128Runtime-128.4.13-win64.zip`](https://github.com/nucky1216/AcceleratedWebView/releases/download/v1.0.0/CEF128Runtime-128.4.13-win64.zip) | `140.04 MB`（解压 `332.94 MB`） | `Binaries/Win64/CEF128Runtime/` | `EE69CF0468479EA78DC603FFD137DAF68CB6D06635738330760959314697ECCF` |
-| [`AcceleratedWebViewHost-win64.zip`](https://github.com/nucky1216/AcceleratedWebView/releases/download/v1.0.0/AcceleratedWebViewHost-win64.zip) | `266.03 KB`（解压 `~900 KB`） | `Binaries/Win64/CEF128Host/AcceleratedWebViewHost.exe` | `82AD5FBE9D48C7C8E19657DFE7557956303CD50AFEB574ED32093EC0DB47EDD5` |
+| [`AcceleratedWebViewHost-win64.zip`](https://github.com/nucky1216/AcceleratedWebView/releases/download/v1.0.0/AcceleratedWebViewHost-win64.zip) | `270.59 KB`（解压 `~910 KB`） | `Binaries/Win64/CEF128Host/AcceleratedWebViewHost.exe` | `A2F4D3451CF6343CFFEDA378F2F64B6B91C80794FA6729A40F2FF837A7376ADA` |
 
 #### 必需核心文件清单
 运行时目录根目录下至少应包含以下文件及 `Resources/locales/`（或 `locales/`）子目录：

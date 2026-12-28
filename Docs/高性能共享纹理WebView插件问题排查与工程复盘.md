@@ -20,6 +20,7 @@
 | **#8** | 蓝图与测试接线 | `WBP_HUDTest` 与关卡既有 HUD 重叠、`Event Pre Construct` 误触发、首帧 `LoadURL` 竞态 | 已解决 / 有规范 | 蓝图集成与测试 |
 | **#9** | 输入穿透 / 拖拽 | 在前端面板上拖拽鼠标仍拖动 UE 3D 场景（祖先 `data-ue-passthrough` 误伤 + 拖拽/滚轮漏传） | 已解决（含回归用例） | Host JS 探针 + Slate 输入 |
 | **#10** | 输入法 / IME | 跨项目接入前端输入框缺少 Slate IME（中文候选框定位与组合上屏） | 已解决（DX12 + Vulkan 实测通过） | Slate `ITextInputMethodContext` + Host IPC |
+| **#11** | 交互跟手度 | 鼠标依次划过前端选项时 Tooltip 切换延迟不跟手（强制重排 + 憋帧 + 队列堆积） | 已解决（DX12 + Vulkan 实测通过） | Host JS 探针 + Pipe 合并 + Slate 刷新 |
 
 ---
 
@@ -213,6 +214,25 @@
      - `GetTextBounds()` 采用三级回退定位（`CefCompositionBounds` → 焦点输入框 `FocusedElementBounds` → `ScreenBounds`）并严格按 `CachedGeometry` DPI 缩放，彻底消除首字候选框跳左上角；
      - `SAcceleratedWebView` 过滤 `VK_PROCESSKEY (0xE5)` 并在 `IsComposing()` 期间抑制重复 `OnKeyChar`，防止中文双字。
   4. **双 RHI 端到端实测通过**：新增 `AcceleratedWebView.IME.SlateImeCompositionAndChineseCommit` 自动化测试，在 **DX12 (`-d3ddebug`)** 与 **Vulkan (`-vulkan`)** 下均实测精准上报输入框坐标并成功上屏 `"你好世界"`（`EXIT CODE: 0`）。
+
+---
+
+### 问题 #11：鼠标依次划过前端选项时不同 Tooltip 切换存在延迟不跟手
+
+- **现象**：
+  - 鼠标连续扫过前端菜单项/图标按钮时，切换显示的 Tooltip 显得“慢半拍”或呈追尾滞后感。
+- **根因排查（5 处叠加延迟源）**：
+  1. **JS 命中探针触发 Blink 同步重排（最大单点延迟）**：原先每次 `mousemove` 在 `capture` 阶段抢跑 `document.elementFromPoint()` 并沿所有祖先节点每层调用两次 `window.getComputedStyle()`，在复杂 Vue/React 页面（15–25 层 DOM 嵌套）中强迫浏览器同步 Forced Layout，阻塞前端 Tooltip 事件响应。
+  2. **UE 侧 `MouseMove` 纯尾部等待下一帧 `Tick`**：收到鼠标事件后不立即发送，强制憋到下一帧 `Tick` 才入队，凭空多出 1 帧（~16 ms）输入延迟。
+  3. **Host 侧 `RunPipeReader` 历史 `MouseMove` 排队积压**：每个移动包都无脑 `CefPostTask(TID_UI)`，忙碌时 UI 线程把旧坐标逐个重放，造成 Tooltip 一格一格追着鼠标跑。
+  4. **显示端刷新时机与 Global Invalidation 滞后**：`SyncLatestFrameToTexture()` 仅在 `Tick` 调用，未在 `OnPaint` 再次无锁检查，也未在新帧到达时触发 `Invalidate(EInvalidateWidgetReason::Paint)`；且 `OnAcceleratedPaint` 每帧重复投递 16ms 定时任务。
+  5. **原生 HTML `title` Tooltip 缺失**：未覆写 `CefDisplayHandler::OnTooltip` 回传给 Slate。
+- **解决方案**：
+  1. **零 Forced Layout 探针**（[HostCefClient.cpp](../Source/AcceleratedWebViewHost/HostCefClient.cpp)）：`mousemove` 直接读 `ev.target`（免 `elementFromPoint`），同元素 `O(1)` 缓存短路，优先纯属性检查 `data-ue-passthrough`，消除大型 DOM 上的冗余 `getComputedStyle`。
+  2. **Leading-Edge 4ms 鼠标直发**（[SAcceleratedWebView.cpp](../Source/AcceleratedWebView/Private/SAcceleratedWebView.cpp)）：距上次发包 ≥ 4ms 时当微秒立即直发 Pipe（0ms 排队），4ms 内高频微动合并在 `Tick` 补发，并对 `HandlePreProcessMouseMove`/`OnMouseMove` 自动去重。
+  3. **Host 侧原子最新值合并**（[HostMain.cpp](../Source/AcceleratedWebViewHost/HostMain.cpp)）：Per-View `FPendingMouseMoveState` 覆写最新坐标 + 单任务去重，CEF UI 线程永远消费最新瞬间光标位置（点击/滚轮前自动冲刷）。
+  4. **Tick + OnPaint 双节点零滞后上屏 + 定时器去重**：`Tick` 收到新帧调用 `Invalidate(EInvalidateWidgetReason::Paint)`，`OnPaint` 绘制前再做 1ns 无锁 `SyncLatestFrameToTexture()`；`bAlphaFlushScheduled` 原子去重静态帧冲刷定时器。
+  5. **补齐原生 `title` Tooltip**：覆写 `CefDisplayHandler::OnTooltip` → `EPipeMessageType::TooltipChanged` → `SAcceleratedWebView::SetToolTipText()`。
 
 ---
 

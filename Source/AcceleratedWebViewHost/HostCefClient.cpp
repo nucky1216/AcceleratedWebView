@@ -189,25 +189,20 @@ namespace
   var lastState = -1;
   var lastProbeX = -9999;
   var lastProbeY = -9999;
+  var lastTargetEl = null;
+  var lastTargetState = 0;
 
-  function evaluateCssHitAt(cssX, cssY) {
-    if (!document || !document.elementFromPoint) return 0;
-    var el = document.elementFromPoint(cssX, cssY);
-    if (!el || el === document.documentElement || el === document.body) {
+  function classifyElementHit(el) {
+    if (!el || el === document || el === window || el === document.documentElement || el === document.body) {
       return 1; // Passthrough (transparent root / blank canvas)
     }
-    try {
-      var elStyle = window.getComputedStyle(el);
-      if (elStyle && elStyle.pointerEvents === "none") {
-        return 1; // Element itself is non-interactive
-      }
-    } catch (e) {}
+    if (el.nodeType === 3) {
+      el = el.parentElement;
+      if (!el || el === document.documentElement || el === document.body) return 1;
+    }
 
-    // Walk upwards from the innermost hit element:
-    // - Explicit data-ue-passthrough="false" locks Interactive.
-    // - Explicit data-ue-passthrough="true" yields Passthrough ONLY if no descendant
-    //   re-enabled pointer-events (e.g. an .interactive-card with pointer-events:auto
-    //   nested inside a pointer-events:none layout wrapper MUST remain Interactive!).
+    // Fast path: walk attributes first without calling getComputedStyle (avoids forced layout on complex DOMs!)
+    var passthroughAncestor = null;
     var cur = el;
     while (cur && cur !== document.documentElement && cur !== document.body) {
       if (cur.getAttribute) {
@@ -216,28 +211,44 @@ namespace
           return 2; // Explicit interactive override
         }
         if (attr === "true") {
-          return 1; // Explicit passthrough overlay (e.g. translucent HUD pill)
+          passthroughAncestor = cur;
+          break;
         }
-      }
-      if (cur.parentElement) {
-        try {
-          var curPe = window.getComputedStyle(cur).pointerEvents;
-          var parentPe = window.getComputedStyle(cur.parentElement).pointerEvents;
-          if (curPe && curPe !== "none" && parentPe === "none") {
-            return 2; // Interactive island overrides outer passthrough layout container
-          }
-        } catch (e) {}
       }
       cur = cur.parentElement;
     }
+
+    if (passthroughAncestor) {
+      if (passthroughAncestor === el) {
+        return 1; // Explicit passthrough overlay (e.g. translucent HUD pill)
+      }
+      cur = el;
+      while (cur && cur !== passthroughAncestor) {
+        if (cur.parentElement) {
+          try {
+            var curPe = window.getComputedStyle(cur).pointerEvents;
+            var parentPe = window.getComputedStyle(cur.parentElement).pointerEvents;
+            if (curPe && curPe !== "none" && parentPe === "none") {
+              return 2; // Interactive island overrides outer passthrough layout container
+            }
+          } catch (e) {}
+        }
+        cur = cur.parentElement;
+      }
+      return 1;
+    }
+
+    try {
+      var elStyle = window.getComputedStyle(el);
+      if (elStyle && elStyle.pointerEvents === "none") {
+        return 1;
+      }
+    } catch (e) {}
     return 2; // Interactive
   }
 
-  window.__awvProbeCssHit = function(cssX, cssY) {
-    var ix = Math.round(cssX);
-    var iy = Math.round(cssY);
-    var state = evaluateCssHitAt(ix, iy);
-    if (state !== lastState || Math.abs(ix - lastProbeX) >= 8 || Math.abs(iy - lastProbeY) >= 8) {
+  function reportCssHit(state, ix, iy) {
+    if (state !== lastState || Math.abs(ix - lastProbeX) >= 16 || Math.abs(iy - lastProbeY) >= 16) {
       lastState = state;
       lastProbeX = ix;
       lastProbeY = iy;
@@ -245,13 +256,37 @@ namespace
         window.__awvReportCssHit(state, ix, iy);
       }
     }
+  }
+
+  window.__awvProbeCssHit = function(cssX, cssY) {
+    var ix = Math.round(cssX);
+    var iy = Math.round(cssY);
+    var el = (document && document.elementFromPoint) ? document.elementFromPoint(ix, iy) : null;
+    var state = (el === lastTargetEl && lastTargetState !== 0) ? lastTargetState : classifyElementHit(el);
+    lastTargetEl = el;
+    lastTargetState = state;
+    reportCssHit(state, ix, iy);
   };
 
+  // Use ev.target directly (zero forced elementFromPoint layout!) + O(1) cache when moving within the same element.
   window.addEventListener("mousemove", function(ev) {
-    window.__awvProbeCssHit(ev.clientX, ev.clientY);
+    var el = ev.target;
+    var state;
+    if (el === lastTargetEl && lastTargetState !== 0) {
+      state = lastTargetState;
+    } else {
+      state = classifyElementHit(el);
+      lastTargetEl = el;
+      lastTargetState = state;
+    }
+    reportCssHit(state, Math.round(ev.clientX), Math.round(ev.clientY));
   }, { passive: true, capture: true });
   window.addEventListener("mousedown", function(ev) {
-    window.__awvProbeCssHit(ev.clientX, ev.clientY);
+    var el = ev.target;
+    var state = classifyElementHit(el);
+    lastTargetEl = el;
+    lastTargetState = state;
+    reportCssHit(state, Math.round(ev.clientX), Math.round(ev.clientY));
   }, { passive: true, capture: true });
 
   // Slate IME editable focus tracker (covers standard inputs, textarea, contenteditable, and Shadow DOM)
@@ -516,9 +551,12 @@ void FAwvCefClient::OnAcceleratedPaint(
 			NotifyHandlesUpdated();
 		}
 
-		// Schedule a lightweight 16ms non-blocking staging flush (with up to 3 retries) so static pages
-		// still publish their final resting Alpha bitmask without waiting for a second paint!
-		CefPostDelayedTask(TID_UI, base::BindOnce(&FAwvCefClient::FlushPendingAlphaOnUiThread, CefRefPtr<FAwvCefClient>(this), 3), 16);
+		// Schedule at most ONE 16ms non-blocking staging flush (deduplicated via bAlphaFlushScheduled) so static pages
+		// publish their final Alpha bitmask without piling up 60+ redundant timer tasks per second during animation!
+		if (!bAlphaFlushScheduled.exchange(true))
+		{
+			CefPostDelayedTask(TID_UI, base::BindOnce(&FAwvCefClient::FlushPendingAlphaOnUiThread, CefRefPtr<FAwvCefClient>(this), 3), 16);
+		}
 	}
 }
 
@@ -577,6 +615,10 @@ void FAwvCefClient::FlushPendingAlphaOnUiThread(int RetriesRemaining)
 	if (SurfaceBridge && !SurfaceBridge->TryFlushPendingAlphaReadback() && RetriesRemaining > 0)
 	{
 		CefPostDelayedTask(TID_UI, base::BindOnce(&FAwvCefClient::FlushPendingAlphaOnUiThread, CefRefPtr<FAwvCefClient>(this), RetriesRemaining - 1), 24);
+	}
+	else
+	{
+		bAlphaFlushScheduled.store(false);
 	}
 }
 
@@ -711,6 +753,20 @@ bool FAwvCefClient::OnCursorChange(CefRefPtr<CefBrowser> /*InBrowser*/, CefCurso
 	if (SurfaceBridge)
 	{
 		SurfaceBridge->UpdateCursorShape(MapCefCursorToProtocol(Type));
+	}
+	return true;
+}
+
+bool FAwvCefClient::OnTooltip(CefRefPtr<CefBrowser> /*InBrowser*/, CefString& Text)
+{
+	const std::string Utf8 = Text.ToString();
+	if (Utf8 != LastTooltipUtf8)
+	{
+		LastTooltipUtf8 = Utf8;
+		if (PipeSend)
+		{
+			PipeSend(AWVProtocol::EPipeMessageType::TooltipChanged, ViewId, Utf8.data(), static_cast<uint32_t>(Utf8.size()));
+		}
 	}
 	return true;
 }

@@ -366,16 +366,81 @@ namespace
 					break;
 				}
 
+				// Coalesce rapid MouseMove packets directly in the pipe reader so Chromium's UI thread
+				// ALWAYS processes the latest cursor coordinate with zero backlog/stutter when sweeping across tooltips!
+				const auto MsgType = static_cast<AWVProtocol::EPipeMessageType>(Header.MessageType);
+				if (MsgType == AWVProtocol::EPipeMessageType::MouseMove && Payload.size() >= sizeof(AWVProtocol::FMouseMovePayload))
+				{
+					const auto* P = reinterpret_cast<const AWVProtocol::FMouseMovePayload*>(Payload.data());
+					bool bShouldPost = false;
+					{
+						std::lock_guard<std::mutex> Lock(PendingMoveMutex);
+						FPendingMouseMoveState& Pending = PendingMouseMoves[Header.ViewId];
+						Pending.X = P->X;
+						Pending.Y = P->Y;
+						Pending.Modifiers = P->Modifiers;
+						Pending.bHasPending = true;
+						if (!Pending.bTaskPosted)
+						{
+							Pending.bTaskPosted = true;
+							bShouldPost = true;
+						}
+					}
+					if (bShouldPost)
+					{
+						CefPostTask(TID_UI, base::BindOnce(
+							&FHostSessionController::FlushPendingMouseMoveOnUiThread,
+							base::Unretained(this),
+							Header.ViewId));
+					}
+					continue;
+				}
+
 				CefPostTask(TID_UI, base::BindOnce(
 					&FHostSessionController::HandleCommandOnUiThread,
 					base::Unretained(this),
-					static_cast<AWVProtocol::EPipeMessageType>(Header.MessageType),
+					MsgType,
 					Header.ViewId,
 					std::move(Payload)));
 			}
 			if (ReadEvent)
 			{
 				CloseHandle(ReadEvent);
+			}
+		}
+
+		void FlushPendingMouseMoveOnUiThread(uint32_t ViewId)
+		{
+			CEF_REQUIRE_UI_THREAD();
+
+			int32_t X = 0;
+			int32_t Y = 0;
+			uint32_t Modifiers = 0;
+			bool bSend = false;
+			{
+				std::lock_guard<std::mutex> Lock(PendingMoveMutex);
+				auto It = PendingMouseMoves.find(ViewId);
+				if (It != PendingMouseMoves.end())
+				{
+					bSend = It->second.bHasPending;
+					X = It->second.X;
+					Y = It->second.Y;
+					Modifiers = It->second.Modifiers;
+					It->second.bHasPending = false;
+					It->second.bTaskPosted = false;
+				}
+			}
+
+			if (bSend)
+			{
+				if (auto It = Views.find(ViewId); It != Views.end() && It->second->GetBrowser() && It->second->GetBrowser()->GetHost())
+				{
+					CefMouseEvent Ev;
+					Ev.x = X;
+					Ev.y = Y;
+					Ev.modifiers = Modifiers;
+					It->second->GetBrowser()->GetHost()->SendMouseMoveEvent(Ev, false);
+				}
 			}
 		}
 
@@ -476,6 +541,8 @@ namespace
 			case EPipeMessageType::MouseButton:
 				if (Payload.size() >= sizeof(AWVProtocol::FMouseButtonPayload))
 				{
+					// Flush latest coalesced hover position before dispatching click
+					FlushPendingMouseMoveOnUiThread(ViewId);
 					const auto* P = reinterpret_cast<const AWVProtocol::FMouseButtonPayload*>(Payload.data());
 					if (auto It = Views.find(ViewId); It != Views.end() && It->second->GetBrowser() && It->second->GetBrowser()->GetHost())
 					{
@@ -493,6 +560,7 @@ namespace
 			case EPipeMessageType::MouseWheel:
 				if (Payload.size() >= sizeof(AWVProtocol::FMouseWheelPayload))
 				{
+					FlushPendingMouseMoveOnUiThread(ViewId);
 					const auto* P = reinterpret_cast<const AWVProtocol::FMouseWheelPayload*>(Payload.data());
 					if (auto It = Views.find(ViewId); It != Views.end() && It->second->GetBrowser() && It->second->GetBrowser()->GetHost())
 					{
@@ -774,6 +842,10 @@ namespace
 
 		void HandleDestroyView(uint32_t ViewId)
 		{
+			{
+				std::lock_guard<std::mutex> Lock(PendingMoveMutex);
+				PendingMouseMoves.erase(ViewId);
+			}
 			auto It = Views.find(ViewId);
 			if (It != Views.end())
 			{
@@ -807,6 +879,17 @@ namespace
 		std::condition_variable WriteCv;
 		std::queue<std::vector<uint8_t>> WriteQueue;
 
+		struct FPendingMouseMoveState
+		{
+			int32_t X = 0;
+			int32_t Y = 0;
+			uint32_t Modifiers = 0;
+			bool bHasPending = false;
+			bool bTaskPosted = false;
+		};
+
+		std::mutex PendingMoveMutex;
+		std::unordered_map<uint32_t, FPendingMouseMoveState> PendingMouseMoves;
 		std::unordered_map<uint32_t, CefRefPtr<FAwvCefClient>> Views;
 	};
 }

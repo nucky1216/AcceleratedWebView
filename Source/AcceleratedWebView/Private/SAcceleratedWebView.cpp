@@ -174,6 +174,21 @@ void SAcceleratedWebView::BindSessionImeDelegates()
 			Ime->HandleImeTextSelectionChanged(SelectionFrom, SelectionTo);
 		}
 	});
+	TWeakPtr<SAcceleratedWebView> SelfWeak = SharedThis(this);
+	Session->OnTooltipChanged.BindLambda([SelfWeak](const FString& TooltipText)
+	{
+		if (TSharedPtr<SAcceleratedWebView> Self = SelfWeak.Pin())
+		{
+			if (TooltipText.IsEmpty())
+			{
+				Self->SetToolTip(nullptr);
+			}
+			else
+			{
+				Self->SetToolTipText(FText::FromString(TooltipText));
+			}
+		}
+	});
 }
 
 void SAcceleratedWebView::UnbindSessionImeDelegates()
@@ -183,6 +198,7 @@ void SAcceleratedWebView::UnbindSessionImeDelegates()
 		Session->OnImeFocusChanged.Unbind();
 		Session->OnImeCompositionRangeChanged.Unbind();
 		Session->OnImeTextSelectionChanged.Unbind();
+		Session->OnTooltipChanged.Unbind();
 	}
 }
 
@@ -240,6 +256,58 @@ bool SAcceleratedWebView::CoalesceMouseMove(bool& bInOutHasPending, FIntPoint& I
 	return bChanged;
 }
 
+void SAcceleratedWebView::SubmitOrCoalesceMouseMove(const FIntPoint& CssPos, uint32 CefMods)
+{
+	if (!Session.IsValid())
+	{
+		return;
+	}
+
+	// Skip exact duplicates (e.g., when both HandlePreProcessMouseMove and OnMouseMove fire for the same OS event)
+	if (!bHasPendingMouseMove && CssPos == LastSentMouseCssPos && CefMods == LastSentMouseModifiers)
+	{
+		return;
+	}
+
+	// Leading-edge immediate dispatch: send right away if >= 4ms elapsed since previous send (<= 250Hz cap, 0ms queue delay!).
+	// Extra high-polling-rate events within the 4ms window coalesce cleanly and flush on Tick.
+	constexpr double kMinMouseMoveIntervalSec = 0.004;
+	const double NowSec = FPlatformTime::Seconds();
+	if ((NowSec - LastMouseMoveSentTimeSec) >= kMinMouseMoveIntervalSec)
+	{
+		bHasPendingMouseMove = false;
+		LastSentMouseCssPos = CssPos;
+		LastSentMouseModifiers = CefMods;
+		LastMouseMoveSentTimeSec = NowSec;
+		const EWebViewHitTestMode EffectiveMode = GetEffectiveHitTestMode();
+		const bool bNeedCssProbe = (EffectiveMode == EWebViewHitTestMode::AlphaAndCssHybrid || EffectiveMode == EWebViewHitTestMode::CssPointerEventsOnly);
+		Session->SendMouseMove(CssPos.X, CssPos.Y, CefMods, bNeedCssProbe);
+	}
+	else
+	{
+		CoalesceMouseMove(bHasPendingMouseMove, PendingMouseCssPos, PendingMouseModifiers, CssPos, CefMods);
+	}
+}
+
+void SAcceleratedWebView::FlushPendingMouseMoveIfNeeded()
+{
+	if (!bHasPendingMouseMove || !Session.IsValid())
+	{
+		return;
+	}
+	bHasPendingMouseMove = false;
+	if (PendingMouseCssPos == LastSentMouseCssPos && PendingMouseModifiers == LastSentMouseModifiers)
+	{
+		return;
+	}
+	LastSentMouseCssPos = PendingMouseCssPos;
+	LastSentMouseModifiers = PendingMouseModifiers;
+	LastMouseMoveSentTimeSec = FPlatformTime::Seconds();
+	const EWebViewHitTestMode EffectiveMode = GetEffectiveHitTestMode();
+	const bool bNeedCssProbe = (EffectiveMode == EWebViewHitTestMode::AlphaAndCssHybrid || EffectiveMode == EWebViewHitTestMode::CssPointerEventsOnly);
+	Session->SendMouseMove(PendingMouseCssPos.X, PendingMouseCssPos.Y, PendingMouseModifiers, bNeedCssProbe);
+}
+
 FVector2D SAcceleratedWebView::ComputeDesiredSize(float /*LayoutScaleMultiplier*/) const
 {
 	return FVector2D(1280.0f, 720.0f);
@@ -272,17 +340,14 @@ void SAcceleratedWebView::Tick(const FGeometry& AllottedGeometry, const double /
 		Session->Resize(static_cast<uint32>(PhysW), static_cast<uint32>(PhysH), DeviceScale);
 	}
 
-	// 3. Flush coalesced MouseMove (max 1 per UE frame -> prevents 1000Hz mouse flood at 4K)
-	if (bHasPendingMouseMove)
-	{
-		bHasPendingMouseMove = false;
-		const EWebViewHitTestMode EffectiveMode = GetEffectiveHitTestMode();
-		const bool bNeedCssProbe = (EffectiveMode == EWebViewHitTestMode::AlphaAndCssHybrid || EffectiveMode == EWebViewHitTestMode::CssPointerEventsOnly);
-		Session->SendMouseMove(PendingMouseCssPos.X, PendingMouseCssPos.Y, PendingMouseModifiers, bNeedCssProbe);
-	}
+	// 3. Flush any trailing coalesced MouseMove that arrived inside the 4ms window
+	FlushPendingMouseMoveIfNeeded();
 
-	// 4. Sync latest GPU shared slot (zero-copy atomic slot switch) or software fallback
-	Session->SyncLatestFrameToTexture();
+	// 4. Sync latest GPU shared slot (zero-copy atomic slot switch) and trigger Paint invalidation for Global Invalidation projects
+	if (Session->SyncLatestFrameToTexture())
+	{
+		Invalidate(EInvalidateWidgetReason::Paint);
+	}
 
 	// 5. Keep dynamic HitTestInvisible/Visible synced with current cursor position even when cursor rests over animated UI
 	if (bHasCachedPaintGeometry && FSlateApplication::IsInitialized())
@@ -346,6 +411,12 @@ int32 SAcceleratedWebView::OnPaint(
 
 	if (WebBrush.GetResourceObject() != nullptr)
 	{
+		// Lock-free 1ns check right before drawing: if CEF published a fresher frame between Tick and Paint, present it THIS frame!
+		if (Session.IsValid())
+		{
+			Session->SyncLatestFrameToTexture();
+		}
+
 		// Chromium OSR accelerated textures use premultiplied BGRA alpha; use PreMultipliedAlpha to avoid dark fringes!
 		ESlateDrawEffect DrawEffects = bTransparentBackground
 			? ESlateDrawEffect::PreMultipliedAlpha
@@ -549,10 +620,10 @@ void SAcceleratedWebView::UpdateDynamicPassthroughVisibility(const FVector2D& Sc
 	int32 CssX = 0, CssY = 0;
 	ComputeWebCoordinates(CachedPaintGeometry, ScreenSpacePos, NormU, NormV, CssX, CssY);
 
-	// Even when HitTestInvisible, coalesce passive MouseMove to Chromium so CSS :hover & pointer-events probes remain live!
+	// Even when HitTestInvisible, dispatch passive MouseMove via leading-edge throttle so hover tooltips & CSS probes stay instant!
 	if (OptionalMouseEvent)
 	{
-		CoalesceMouseMove(bHasPendingMouseMove, PendingMouseCssPos, PendingMouseModifiers, FIntPoint(CssX, CssY), BuildCefMouseModifiers(*OptionalMouseEvent));
+		SubmitOrCoalesceMouseMove(FIntPoint(CssX, CssY), BuildCefMouseModifiers(*OptionalMouseEvent));
 	}
 
 	const bool bHitUi = Session->EvaluateHitTest(NormU, NormV, GetEffectiveHitTestMode(), CssX, CssY);
@@ -573,7 +644,7 @@ bool SAcceleratedWebView::HandlePreProcessMouseMove(const FPointerEvent& MouseEv
 		float NormU = 0.0f, NormV = 0.0f;
 		int32 CssX = 0, CssY = 0;
 		ComputeWebCoordinates(CachedPaintGeometry, MouseEvent.GetScreenSpacePosition(), NormU, NormV, CssX, CssY);
-		CoalesceMouseMove(bHasPendingMouseMove, PendingMouseCssPos, PendingMouseModifiers, FIntPoint(CssX, CssY), BuildCefMouseModifiers(MouseEvent));
+		SubmitOrCoalesceMouseMove(FIntPoint(CssX, CssY), BuildCefMouseModifiers(MouseEvent));
 		return true;
 	}
 
@@ -802,8 +873,8 @@ FReply SAcceleratedWebView::OnMouseMove(const FGeometry& MyGeometry, const FPoin
 	int32 CssX = 0, CssY = 0;
 	ComputeWebCoordinates(MyGeometry, MouseEvent.GetScreenSpacePosition(), NormU, NormV, CssX, CssY);
 
-	// Always coalesce MouseMove passively (max 1 packet/frame in Tick) so Chromium keeps CSS :hover & pointer-events probe fresh
-	CoalesceMouseMove(bHasPendingMouseMove, PendingMouseCssPos, PendingMouseModifiers, FIntPoint(CssX, CssY), BuildCefMouseModifiers(MouseEvent));
+	// Dispatch MouseMove immediately via leading-edge throttle (deduplicated against HandlePreProcessMouseMove)
+	SubmitOrCoalesceMouseMove(FIntPoint(CssX, CssY), BuildCefMouseModifiers(MouseEvent));
 
 	if (bMouseCapturedByUi)
 	{
@@ -820,6 +891,7 @@ FReply SAcceleratedWebView::OnMouseMove(const FGeometry& MyGeometry, const FPoin
 void SAcceleratedWebView::OnMouseLeave(const FPointerEvent& /*MouseEvent*/)
 {
 	bHasPendingMouseMove = false;
+	LastSentMouseCssPos = FIntPoint(INT32_MIN, INT32_MIN);
 	UpdateCursorOverUiState(false);
 	if (Session.IsValid())
 	{

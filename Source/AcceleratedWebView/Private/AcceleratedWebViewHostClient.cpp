@@ -684,30 +684,30 @@ void FAcceleratedWebViewSession::HandleViewHandlesUpdated(const AWVProtocol::FVi
 	}
 }
 
-void FAcceleratedWebViewSession::SyncLatestFrameToTexture()
+bool FAcceleratedWebViewSession::SyncLatestFrameToTexture()
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(AWV_SyncSharedFrame);
 
 	if (bClosed)
 	{
-		return;
+		return false;
 	}
 
 	if (!EnsureSharedViewMapped() || !SharedHeader || SharedHeader->Magic != AWVProtocol::kMagic)
 	{
-		return;
+		return false;
 	}
 
 	UAcceleratedWebViewTexture* Tex = TextureWeak.Get();
 	if (!Tex)
 	{
-		return;
+		return false;
 	}
 
 	const int64 CurrentFrameSeq = SharedHeader->FrameSeq;
 	if (CurrentFrameSeq <= LastConsumedFrameSeq)
 	{
-		return;
+		return false;
 	}
 
 	const AWVProtocol::ERenderMode Mode = static_cast<AWVProtocol::ERenderMode>(SharedHeader->RenderMode);
@@ -720,6 +720,7 @@ void FAcceleratedWebViewSession::SyncLatestFrameToTexture()
 			LastBoundGpuSlot = ActiveSlot;
 		}
 		LastConsumedFrameSeq = CurrentFrameSeq;
+		return true;
 	}
 	else if (Mode == AWVProtocol::ERenderMode::CpuSharedMemory)
 	{
@@ -732,8 +733,10 @@ void FAcceleratedWebViewSession::SyncLatestFrameToTexture()
 			const SIZE_T FrameBytes = static_cast<SIZE_T>(W) * static_cast<SIZE_T>(H) * 4u;
 			Tex->UploadSoftwareFrame(SoftwareFbBase + static_cast<SIZE_T>(SwSlot) * FrameBytes, W, H);
 			LastConsumedFrameSeq = CurrentFrameSeq;
+			return true;
 		}
 	}
+	return false;
 }
 
 FAcceleratedWebViewStats FAcceleratedWebViewSession::GetRuntimeStats(bool bCurrentCursorOverUi) const
@@ -1411,6 +1414,13 @@ void FAcceleratedWebViewHostManager::HandleIncomingPacket_GameThread(FIncomingPa
 			Session->OnImeTextSelectionChanged.ExecuteIfBound(P->SelectionFrom, P->SelectionTo);
 		}
 		break;
+
+	case EPipeMessageType::TooltipChanged:
+	{
+		const FString TooltipStr(FUTF8ToTCHAR(reinterpret_cast<const ANSICHAR*>(Packet.Payload.GetData()), Packet.Payload.Num()));
+		Session->OnTooltipChanged.ExecuteIfBound(TooltipStr);
+		break;
+	}
 
 	default:
 		break;
