@@ -9,7 +9,7 @@ $ErrorActionPreference = "Stop"
 $HostSourceDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $PluginRoot = Resolve-Path (Join-Path $HostSourceDir "..\..")
 $CommonIncDir = Join-Path $PluginRoot "Source\AcceleratedWebViewCommon\Public"
-$OutBinDir = Join-Path $HostSourceDir "Prebuilt\Win64"
+$OutBinDir = Join-Path $PluginRoot "Binaries\Win64\CEF128Host"
 $InterDir = Join-Path $PluginRoot "Intermediate\Build\Win64\AcceleratedWebViewHost"
 
 if (-not (Test-Path $CefSdkRoot)) {

@@ -1,8 +1,14 @@
-# UE5 Build & Intermediate Artifacts (clean standard UE plugin ignore rules)
+# UE5 Build & Intermediate Artifacts (100% pure-source plugin repo)
 Binaries/
 Intermediate/
 DerivedDataCache/
 Saved/
+
+# Precompiled platform binaries are distributed via GitHub Releases (never committed to Git)
+*.exe
+*.dll
+*.so
+*.dylib
 
 # Compiler / Debug / IDE files
 *.pdb

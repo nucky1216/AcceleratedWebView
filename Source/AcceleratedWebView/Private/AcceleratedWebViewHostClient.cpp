@@ -821,7 +821,7 @@ bool FAcceleratedWebViewHostManager::EnsureHostStarted()
 	const FString HostExe = Settings->ResolveHostExecutablePath();
 	if (HostExe.IsEmpty())
 	{
-		LastStartupError = TEXT("AcceleratedWebViewHost.exe not found under Source/AcceleratedWebViewHost/Prebuilt/Win64/ or Binaries/Win64/CEF128Host/. Run BuildHost.ps1.");
+		LastStartupError = TEXT("AcceleratedWebViewHost.exe not found under Plugins/AcceleratedWebView/Binaries/Win64/CEF128Host/. Run Scripts/SetupCefRuntime.ps1 or Source/AcceleratedWebViewHost/BuildHost.ps1.");
 		UE_LOG(LogAcceleratedWebView, Error, TEXT("%s"), *LastStartupError);
 		return false;
 	}

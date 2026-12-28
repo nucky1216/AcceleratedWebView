@@ -50,7 +50,7 @@
   3. UE `HideWindowsPlatformTypes.h` 会 `#undef TRUE` / `#undef FALSE`，直接写 Win32 `TRUE`/`FALSE` 引发编译错误；`GetProcAddress` 强转 `PFN_vkGetInstanceProcAddr` 触发 MSVC `C4191` 警告。
   4. CEF `base::BindOnce` 不接受带捕获的 lambda；`std::min` 与 `volatile uint32_t` 混用导致模板推导失败。
 - **解决方案**：
-  - **进程隔离**：将 CEF 128 放入独立守护进程 `Source/AcceleratedWebViewHost/Prebuilt/Win64/AcceleratedWebViewHost.exe`（打包时由 UBT 自动 Stage 至 `Binaries/Win64/CEF128Host/`），通过 `/DELAYLOAD:libcef.dll` + 启动时 `SetDllDirectoryW` 加载 CEF 128 Runtime，并通过 `--parent-pid` 看门狗确保 UE 退出时自动清理全部子进程。
+  - **进程隔离**：将 CEF 128 放入独立守护进程 `Binaries/Win64/CEF128Host/AcceleratedWebViewHost.exe`（仓库 100% 纯源码，通过 GitHub Release + `Scripts/SetupCefRuntime.ps1` 下载或 `BuildHost.ps1` 源码编译生成），通过 `/DELAYLOAD:libcef.dll` + 启动时 `SetDllDirectoryW` 加载 CEF 128 Runtime，并通过 `--parent-pid` 看门狗确保 UE 退出时自动清理全部子进程。
   - **全双工异步管道**：UE 侧（[AcceleratedWebViewHostClient.cpp](../Source/AcceleratedWebView/Private/AcceleratedWebViewHostClient.cpp)）与 Host 侧（[HostMain.cpp](../Source/AcceleratedWebViewHost/HostMain.cpp)）均改为 `FILE_FLAG_OVERLAPPED`，读写线程各自持有独立 `OVERLAPPED` 事件。
   - **源码清理**：UE 模块中 Win32 布尔参数用 `1`/`0`，函数指针强转经 `void*` 中转，Host 延迟回调改用成员函数 `FlushPendingAlphaOnUiThread`。
 

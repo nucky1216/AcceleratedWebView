@@ -26,20 +26,18 @@
 ```text
 AcceleratedWebView/
 ├── AcceleratedWebView.uplugin                     # PostConfigInit (RHI) + Default (UMG/Slate)
-├── Binaries/                                      # [完全被 .gitignore 忽略] UE 插件 DLL 与按需下载的 CEF128Runtime/
+├── Binaries/                                      # [100% 被 .gitignore 忽略] UE 插件 DLL + 一键脚本下载的 Host/CEF128Runtime
 ├── Content/TestPages/overlay_demo.html            # 4K 透明穿透与双向 JS 通信测试页
 ├── Docs/
 │   ├── 高性能共享纹理WebView插件设计方案.md          # 架构与跨进程共享纹理设计方案
 │   └── 高性能共享纹理WebView插件问题排查与工程复盘.md # 9 类实机排错与防复发规范
 ├── Scripts/
-│   └── SetupCefRuntime.ps1                        # CEF 128 动态库一键下载 / 校验 / 复制脚本
+│   └── SetupCefRuntime.ps1                        # 一键下载/校验 Win64 预编译依赖 (CEF128Runtime + Host.exe)
 └── Source/
     ├── AcceleratedWebViewCommon/                  # 跨进程 IPC / 共享内存 POD 协议
     ├── AcceleratedWebViewRHI/                     # D3D12 / D3D11 / Vulkan 共享纹理导入与 UTexture
     ├── AcceleratedWebView/                        # Subsystem、Slate、UMG 控件、Settings 与自动化测试
-    └── AcceleratedWebViewHost/                    # 纯 Win32 + D3D12/D3D11 + CEF 128 宿主源码与 BuildHost.ps1
-        └── Prebuilt/Win64/
-            └── AcceleratedWebViewHost.exe         # 预编译独立 CEF 128 宿主进程 (~885 KB，位于 Source/ 下)
+    └── AcceleratedWebViewHost/                    # 纯 Win32 + D3D12/D3D11 + CEF 128 宿主纯源码与 BuildHost.ps1
 ```
 
 ---
@@ -57,14 +55,16 @@ AcceleratedWebView/
 
 ## 依赖配置指南（必读）
 
-### 1. 运行时必须依赖：CEF 128 动态库（解压 `332.94 MB`，发布压缩包 `140.04 MB`）
+### 1. 运行时预编译依赖（GitHub Release 分发，仓库 100% 纯源码）
 
-本插件运行期依赖 **CEF `128.4.13+chromium-128.0.6613.138`** 的动态库与资源文件（共 70 个文件，其中 `libcef.dll` 单文件达 `228.88 MB`，超过 GitHub 普通仓库 100 MB 单文件限制，因此通过 **GitHub Release 附件 + 一键脚本** 分发，零费用、不爆 Git 流量）。
+为了保持 Git 仓库**100% 纯源码、零平台二进制污染（方便未来扩展 Linux 等平台）**，`.gitignore` 整目录忽略了 `Binaries/`、`Intermediate/` 以及所有 `*.exe / *.dll / *.so / *.dylib`。
 
-- **GitHub Release 附件（`v1.0.0`）**：
-  - 文件名：`CEF128Runtime-128.4.13-win64.zip`（`140.04 MB`）
-  - 下载地址：`https://github.com/nucky1216/AcceleratedWebView/releases/download/v1.0.0/CEF128Runtime-128.4.13-win64.zip`
-  - SHA-256：`EE69CF0468479EA78DC603FFD137DAF68CB6D06635738330760959314697ECCF`
+Win64 运行时所需的两项预编译二进制均通过 **GitHub Release (`v1.0.0`) + 一键脚本** 分发（零费用、不占 Git LFS 流量）：
+
+| Release 附件 (`v1.0.0`) | 压缩包体积 | 解压目标（自动被 `.gitignore` 忽略） | SHA-256 |
+| :--- | :---: | :--- | :--- |
+| [`CEF128Runtime-128.4.13-win64.zip`](https://github.com/nucky1216/AcceleratedWebView/releases/download/v1.0.0/CEF128Runtime-128.4.13-win64.zip) | `140.04 MB`（解压 `332.94 MB`） | `Binaries/Win64/CEF128Runtime/` | `EE69CF0468479EA78DC603FFD137DAF68CB6D06635738330760959314697ECCF` |
+| [`AcceleratedWebViewHost-win64.zip`](https://github.com/nucky1216/AcceleratedWebView/releases/download/v1.0.0/AcceleratedWebViewHost-win64.zip) | `261.68 KB`（解压 `885 KB`） | `Binaries/Win64/CEF128Host/AcceleratedWebViewHost.exe` | `B798192510541675881D80C98CE602E304CD1089EE3BB15732AA53BD5AE83631` |
 
 #### 必需核心文件清单
 运行时目录根目录下至少应包含以下文件及 `Resources/locales/`（或 `locales/`）子目录：
@@ -86,17 +86,17 @@ AcceleratedWebView/
 
 - **方式 A：一键脚本自动配置（推荐，拉库后直接跑一次）**
   ```powershell
-  # 1) 默认全自动：优先检测本机 UE 5.8 本地复制；若未安装 UE 5.8 则自动从 GitHub Release (v1.0.0) 下载、校验 SHA-256 并解压至 Binaries/Win64/CEF128Runtime/
+  # 1) 默认全自动：一次性配齐 CEF128Runtime（优先本地 UE 5.8 复制，无则下载 Release）+ AcceleratedWebViewHost.exe（自动下载 Release 并校验 SHA-256）
   powershell -NoProfile -ExecutionPolicy Bypass -File "Plugins/AcceleratedWebView/Scripts/SetupCefRuntime.ps1"
 
-  # 2) 强制走 GitHub Release 下载（跳过本机 UE 5.8 探测）
+  # 2) 强制全部走 GitHub Release 下载（跳过本机 UE 5.8 探测）
   powershell -NoProfile -ExecutionPolicy Bypass -File "Plugins/AcceleratedWebView/Scripts/SetupCefRuntime.ps1" -PreferDownload
 
-  # 3) 从本地已下载的压缩包解压（自动校验 SHA-256）
-  powershell -NoProfile -ExecutionPolicy Bypass -File "Plugins/AcceleratedWebView/Scripts/SetupCefRuntime.ps1" -FromZip "D:\Downloads\CEF128Runtime-128.4.13-win64.zip"
+  # 3) 从纯源码现场编译 Host.exe（需要本机已装 MSVC + CEF 128 C++ SDK）
+  powershell -NoProfile -ExecutionPolicy Bypass -File "Plugins/AcceleratedWebView/Scripts/SetupCefRuntime.ps1" -BuildHostFromSource
 
-  # 4) 从指定本地目录或内网共享目录复制
-  powershell -NoProfile -ExecutionPolicy Bypass -File "Plugins/AcceleratedWebView/Scripts/SetupCefRuntime.ps1" -FromLocalDir "\\Server\Share\CEF128Runtime"
+  # 4) 从本地压缩包离线安装（自动校验 SHA-256）
+  powershell -NoProfile -ExecutionPolicy Bypass -File "Plugins/AcceleratedWebView/Scripts/SetupCefRuntime.ps1" -FromZip "D:\CEF128Runtime-128.4.13-win64.zip" -FromHostZip "D:\AcceleratedWebViewHost-win64.zip"
   ```
 - **方式 B：从官方 Spotify CEF Builds 获取对应版本**
   - 如需自行获取官方原包，可从 [CEF Automated Builds](https://cef-builds.spotifycdn.com/index.html) 下载 Windows 64-bit **`128.4.13+ge76af7e+chromium-128.0.6613.138`** 的 Standard/Minimal Distribution，将其 `Release/` 与 `Resources/` 下全部文件合并放入 `Plugins/AcceleratedWebView/Binaries/Win64/CEF128Runtime/`。
@@ -110,22 +110,25 @@ AcceleratedWebView/
 
 ---
 
-### 2. 关于 `Binaries/` 与 `Intermediate/` 的 Git 忽略策略说明
+### 2. 关于 `Binaries/`、`Intermediate/` 与跨平台演进说明
 
-本仓库遵循标准 UE 插件规范，`.gitignore` **整行忽略全部 `Binaries/` 和 `Intermediate/`**：
+本仓库为 **100% 纯源码仓库**，`.gitignore` 整目录忽略全部 `Binaries/`、`Intermediate/` 及所有可执行/动态库文件（`*.exe / *.dll / *.so / *.dylib`）：
 
-| 路径 | 体积 | 是否纳入 Git | 说明 |
+| 路径 | 体积 | 是否纳入 Git | 获取方式 |
 | :--- | :---: | :---: | :--- |
-| `Source/AcceleratedWebViewHost/Prebuilt/Win64/AcceleratedWebViewHost.exe` | ~885 KB | **是** | 预编译独立宿主，归置在 `Source/` 下（类似 UE `ThirdParty` 规范），不污染 `Binaries/` 且打包时自动 Stage 进游戏包 |
-| `Binaries/`（含 `UnrealEditor-*.dll/.pdb` 与 `CEF128Runtime/`） | ~455 MB | **否（整目录忽略）** | UE 插件 DLL 由 UBT 自动编译；`CEF128Runtime/` 通过上文一键脚本下载 |
+| `Binaries/Win64/UnrealEditor-AcceleratedWebView*.dll` / `.pdb` | ~122 MB | **否（整目录忽略）** | 打开项目或执行 UBT 时从 `Source/` 自动编译 |
+| `Binaries/Win64/CEF128Host/AcceleratedWebViewHost.exe` | ~885 KB | **否（整目录忽略）** | 运行 `Scripts/SetupCefRuntime.ps1` 下载，或 `BuildHost.ps1` 源码编译 |
+| `Binaries/Win64/CEF128Runtime/` | ~333 MB | **否（整目录忽略）** | 运行 `Scripts/SetupCefRuntime.ps1` 下载/复制 |
 | `Intermediate/` | ~15 MB | **否（整目录忽略）** | 编译中间产物，自动生成 |
+
+> **未来 Linux 扩展规划**：当前 UMG 控件、Slate 透明穿透/双向拖拽锁存与上层协议已与平台解耦；后续扩展 Linux 时，仅需将底层 IPC 替换为 Unix Domain Socket (`SCM_RIGHTS`) + `memfd_create`，共享纹理替换为 Linux CEF DMA-BUF (`fd`) → Vulkan `VK_KHR_external_memory_fd`，并通过 GitHub Releases 分发对应平台的 ELF 宿主与 CEF Linux Runtime。
 
 ---
 
 ### 3. 游戏打包（Shipping / Development Package）依赖自动内置
 
 在 [AcceleratedWebView.Build.cs](Source/AcceleratedWebView/AcceleratedWebView.Build.cs) 中已自动配置 `RuntimeDependencies`：
-- 打包非编辑器目标（`!Target.bBuildEditor`）时，UBT 会自动将 `Source/AcceleratedWebViewHost/Prebuilt/Win64/AcceleratedWebViewHost.exe`（Stage 至包内 `Binaries/Win64/CEF128Host/`）以及 `Binaries/Win64/CEF128Runtime/`（若未放置则自动回退读取本地 UE 5.8 CEF 128 目录）一并打包进输出目录；
+- 打包非编辑器目标（`!Target.bBuildEditor`）时，UBT 会自动将 `Binaries/Win64/CEF128Host/AcceleratedWebViewHost.exe` 以及 `Binaries/Win64/CEF128Runtime/`（若未放置则自动回退读取本地 UE 5.8 CEF 128 目录）一并打包进输出目录；
 - 最终打包出的成品 `.exe` **完全自包含，目标用户机器无需安装任何 UE 5.8 或浏览器运行环境**。
 
 ---
