@@ -236,6 +236,24 @@
 
 ---
 
+### 问题 #12：多显示器（副屏）或编辑器窗口化下，无法点击选中前端输入框与按钮
+
+- **现象**：
+  - 编辑器在主显示器全屏/最大化时，点击前端按钮、输入框及自由修改 PIE 视口分辨率一切正常；
+  - 一旦将编辑器移至副显示器（右侧或左侧负坐标副屏）或在主屏切换为窗口化模式，鼠标点击完全无法选中前端输入框和按钮（事件穿透到 3D 场景或热区整体错位），中文 IME 候选框也会偏回主屏。
+- **根本原因（UE 5.3 `SlateCore` 源码实证）**：
+  1. **`OnPaint` 的 `AllottedGeometry` 是窗口局部空间（Window-Local），不是虚拟桌面空间（Desktop-Screen）**：
+     - `SWindow.cpp:2060` 传递 `GetWindowGeometryInWindow()`（原点恒为 `(0, 0)`）给 `OnPaint`，而 `SWidget.cpp:1431-1432, 1498` 明确要求通过 `AppendTransform(FSlateLayoutTransform(Args.GetWindowToDesktopTransform()))` 才能得到真实桌面坐标 `PersistentState.DesktopGeometry`。
+     - 原 `SAcceleratedWebView::OnPaint` 直接执行 `CachedPaintGeometry = AllottedGeometry` 与 `ImeHandler->UpdateCachedGeometry(AllottedGeometry)`。主屏全屏时 `WindowOffset == (0, 0)` 碰巧重合；移至副屏或窗口化后 `WindowOffset != (0, 0)`，与 `MouseEvent.GetScreenSpacePosition()`（虚拟桌面空间）产生巨额错位，导致 `IsUnderLocation(ScreenSpacePos)` 返回 `false` 并强行将控件切为 `EVisibility::HitTestInvisible`。
+  2. **Global Invalidation / 拖动窗口不触发 `OnPaint`**：仅在 `OnPaint` 刷新 `LastPaintFrameCounter` 与几何体，在静态页面或窗口拖动走 FastPath（`AdjustWidgetsDesktopGeometry`）时会导致帧号超时或桌面坐标陈旧。
+  3. **`HandlePreProcessMouseDown` 复用拖拽锁开关**：`UpdateDynamicPassthroughVisibility` 的 3D 场景拖拽锁应仅在 `HandlePreProcessMouseMove` 生效。
+- **解决方案**：
+  1. 在 [SAcceleratedWebView.h](../Source/AcceleratedWebView/Public/SAcceleratedWebView.h) 与 [SAcceleratedWebView.cpp](../Source/AcceleratedWebView/Private/SAcceleratedWebView.cpp) 中将 `CachedPaintGeometry` 升级为严格桌面空间的 `CachedDesktopGeometry`，新增纯静态可单测转换函数 `ConvertPaintGeometryToDesktop(AllottedGeometry, Args.GetWindowToDesktopTransform())`（保留原始 `AllottedGeometry` 专用于 `FSlateDrawElement` 绘制）；
+  2. 在 `Tick`（UE 传入的 `AllottedGeometry` 本身即是 `PersistentState.DesktopGeometry`）与 `OnPaint` 双节点同步更新 `CachedDesktopGeometry`、`LastActiveFrameCounter = GFrameCounter`、`ImeHandler->UpdateCachedGeometry(...)` 以及失效时的 `CachedOwnerWindow` 兜底；
+  3. 新增专项跨环境排查指南文档 [多显示器副屏与窗口化无法点击排查与修复指南.md](./多显示器副屏与窗口化无法点击排查与修复指南.md) 与自动化回归用例 `AcceleratedWebView.Core.MultiMonitorAndWindowedDesktopGeometry`（覆盖主屏全屏、主屏窗口化、右侧异构 DPI 副屏、左侧负坐标副屏的命中与 IME 候选框对齐验证）。
+
+---
+
 ## 6. 后续开发防复发红线清单（Checklist）
 
 1. **导入外部原生 GPU 资源**：D3D12/D3D11 必须传 `ETextureCreateFlags::Shared`；跨线程/跨 API 资源销毁前，必须在 **RenderThread**（而非 `EnqueueLambda` 内）执行 `FlushRHIThreadFlushResources` → `BlockUntilGPUIdle` → `FlushRHIThreadFlushResources`。
@@ -244,5 +262,6 @@
 4. **切 RHI 时核对实验渲染开关**：在 UE 5.3 从 Vulkan 切换至 DX12（`PCD3D_SM6`）时，需警惕仅在 DX12 下生效的实验特性（如 `r.OIT.SortedPixels`），避免引发非插件导致的 GPU Hang 误判。
 5. **全局 `IInputProcessor` 必加窗口与拖拽隔离**：凡插件注册到 `FSlateApplication` 的全局输入预处理器，必须校验 `LocateWindowUnderMouse`、`GFrameCounter` 活跃性与 `!IsDragDropping()`，防止污染编辑器其它窗口（如 UMG/蓝图编辑器）；同时实现双向拖拽锁存（UI 发起拖拽全程屏蔽场景，场景发起拖拽扫过 UI 不抢焦）与滚轮预处理拦截。
 6. **CSS `data-ue-passthrough` 与 `pointer-events` 语义**：外层布局容器使用 CSS `pointer-events: none`、交互卡片使用 `pointer-events: auto`；`data-ue-passthrough="true"` 仅用于半透明但需穿透的纯装饰浮层，绝不可覆盖子级交互岛。
+7. **严禁把 `OnPaint` 的 `AllottedGeometry` 当作桌面坐标用于命中测试或 IME**：`OnPaint` 参数属于 Window-Local 空间（仅用于绘制图元），用于 `IsUnderLocation(ScreenSpacePos)` / `AbsoluteToLocal` / `IME GetTextBounds` 时必须通过 `Args.GetWindowToDesktopTransform()` 转换为 Desktop-Screen 空间，并在 `Tick` 中同步刷新（兼容副屏正/负坐标、窗口化、异构 DPI 与 Slate Global Invalidation）。
 
 

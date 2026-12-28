@@ -11,6 +11,7 @@
 #include "Layout/WidgetPath.h"
 #include "Rendering/DrawElements.h"
 #include "Styling/CoreStyle.h"
+#include "Types/PaintArgs.h"
 #include "Widgets/SWindow.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 
@@ -256,6 +257,15 @@ bool SAcceleratedWebView::CoalesceMouseMove(bool& bInOutHasPending, FIntPoint& I
 	return bChanged;
 }
 
+FGeometry SAcceleratedWebView::ConvertPaintGeometryToDesktop(const FGeometry& PaintGeometry, const FVector2D& WindowToDesktopOffset)
+{
+	FGeometry DesktopGeometry = PaintGeometry;
+	DesktopGeometry.AppendTransform(FSlateLayoutTransform(FVector2f(
+		static_cast<float>(WindowToDesktopOffset.X),
+		static_cast<float>(WindowToDesktopOffset.Y))));
+	return DesktopGeometry;
+}
+
 void SAcceleratedWebView::SubmitOrCoalesceMouseMove(const FIntPoint& CssPos, uint32 CefMods)
 {
 	if (!Session.IsValid())
@@ -322,6 +332,20 @@ void SAcceleratedWebView::Tick(const FGeometry& AllottedGeometry, const double /
 		return;
 	}
 
+	// 0. Tick's AllottedGeometry is already in virtual-desktop (screen) space (PersistentState.DesktopGeometry),
+	//    even when dragging windows across monitors under Slate Global Invalidation without triggering OnPaint.
+	CachedDesktopGeometry = AllottedGeometry;
+	LastActiveFrameCounter = GFrameCounter;
+	bHasCachedDesktopGeometry = true;
+	if (!CachedOwnerWindow.IsValid() && FSlateApplication::IsInitialized())
+	{
+		CachedOwnerWindow = FSlateApplication::Get().FindWidgetWindow(SharedThis(this));
+	}
+	if (ImeHandler.IsValid())
+	{
+		ImeHandler->UpdateCachedGeometry(AllottedGeometry);
+	}
+
 	// 1. Check global CVar override for WebRenderScale
 	const float ScaleOverride = UAcceleratedWebViewSubsystem::GetRenderScaleCVarOverride();
 	const float EffectiveRenderScale = (ScaleOverride > 0.01f) ? FMath::Clamp(ScaleOverride, 0.25f, 2.0f) : WebRenderScale;
@@ -350,9 +374,9 @@ void SAcceleratedWebView::Tick(const FGeometry& AllottedGeometry, const double /
 	}
 
 	// 5. Keep dynamic HitTestInvisible/Visible synced with current cursor position even when cursor rests over animated UI
-	if (bHasCachedPaintGeometry && FSlateApplication::IsInitialized())
+	if (bHasCachedDesktopGeometry && FSlateApplication::IsInitialized())
 	{
-		UpdateDynamicPassthroughVisibility(FSlateApplication::Get().GetCursorPos(), nullptr);
+		UpdateDynamicPassthroughVisibility(FSlateApplication::Get().GetCursorPos(), nullptr, false);
 	}
 
 	// Keep brush resource object synced
@@ -366,7 +390,7 @@ void SAcceleratedWebView::Tick(const FGeometry& AllottedGeometry, const double /
 }
 
 int32 SAcceleratedWebView::OnPaint(
-	const FPaintArgs& /*Args*/,
+	const FPaintArgs& Args,
 	const FGeometry& AllottedGeometry,
 	const FSlateRect& /*MyCullingRect*/,
 	FSlateWindowElementList& OutDrawElements,
@@ -374,16 +398,21 @@ int32 SAcceleratedWebView::OnPaint(
 	const FWidgetStyle& InWidgetStyle,
 	bool bParentEnabled) const
 {
-	CachedPaintGeometry = AllottedGeometry;
-	LastPaintFrameCounter = GFrameCounter;
+	// CRITICAL: OnPaint's AllottedGeometry is in Window-Local space (origin 0,0 at top-left of SWindow),
+	// whereas FPointerEvent::GetScreenSpacePosition() and Slate IME bounds are in Virtual-Desktop space!
+	// Convert via Args.GetWindowToDesktopTransform() so windowed mode & secondary monitors (including negative X/Y) match exactly.
+	const FVector2f WindowToDesktopOffset = FVector2f(Args.GetWindowToDesktopTransform());
+	const FGeometry DesktopGeometry = ConvertPaintGeometryToDesktop(AllottedGeometry, FVector2D(WindowToDesktopOffset));
+	CachedDesktopGeometry = DesktopGeometry;
+	LastActiveFrameCounter = GFrameCounter;
 	if (SWindow* PaintWin = OutDrawElements.GetPaintWindow())
 	{
 		CachedOwnerWindow = StaticCastSharedRef<SWindow>(PaintWin->AsShared());
 	}
-	bHasCachedPaintGeometry = true;
+	bHasCachedDesktopGeometry = true;
 	if (ImeHandler.IsValid())
 	{
-		ImeHandler->UpdateCachedGeometry(AllottedGeometry);
+		ImeHandler->UpdateCachedGeometry(DesktopGeometry);
 	}
 
 	if (bDesignTimePreview)
@@ -476,15 +505,15 @@ int32 SAcceleratedWebView::OnPaint(
 }
 
 void SAcceleratedWebView::ComputeWebCoordinates(
-	const FGeometry& MyGeometry,
+	const FGeometry& DesktopGeometry,
 	const FVector2D& ScreenSpacePos,
 	float& OutNormU,
 	float& OutNormV,
 	int32& OutCssX,
-	int32& OutCssY) const
+	int32& OutCssY)
 {
-	const FVector2D LocalPos = MyGeometry.AbsoluteToLocal(ScreenSpacePos);
-	const FVector2D LocalSize = MyGeometry.GetLocalSize();
+	const FVector2D LocalPos = DesktopGeometry.AbsoluteToLocal(ScreenSpacePos);
+	const FVector2D LocalSize = DesktopGeometry.GetLocalSize();
 	OutNormU = (LocalSize.X > KINDA_SMALL_NUMBER) ? static_cast<float>(LocalPos.X / LocalSize.X) : 0.0f;
 	OutNormV = (LocalSize.Y > KINDA_SMALL_NUMBER) ? static_cast<float>(LocalPos.Y / LocalSize.Y) : 0.0f;
 
@@ -524,13 +553,15 @@ void SAcceleratedWebView::UpdateCursorOverUiState(bool bNewOverUi)
 
 bool SAcceleratedWebView::IsPointerTargetingThisWebViewWindow(const FVector2D& ScreenSpacePos) const
 {
-	if (!bHasCachedPaintGeometry || !FSlateApplication::IsInitialized())
+	if (!bHasCachedDesktopGeometry || !FSlateApplication::IsInitialized())
 	{
 		return false;
 	}
 
-	// Ignore stale geometry if this WebView widget was hidden or covered by an inactive editor tab
-	if (GFrameCounter > LastPaintFrameCounter + 2)
+	// Ignore stale geometry if this WebView widget was hidden or covered by an inactive editor tab.
+	// Using LastActiveFrameCounter (updated in both Tick and OnPaint) stays valid under Slate Global Invalidation
+	// when a static webpage or dragged window updates DesktopGeometry without triggering OnPaint.
+	if (GFrameCounter > LastActiveFrameCounter + 2)
 	{
 		return false;
 	}
@@ -559,9 +590,9 @@ bool SAcceleratedWebView::IsPointerTargetingThisWebViewWindow(const FVector2D& S
 	return true;
 }
 
-void SAcceleratedWebView::UpdateDynamicPassthroughVisibility(const FVector2D& ScreenSpacePos, const FPointerEvent* OptionalMouseEvent)
+void SAcceleratedWebView::UpdateDynamicPassthroughVisibility(const FVector2D& ScreenSpacePos, const FPointerEvent* OptionalMouseEvent, bool bAllowSceneDragLatch)
 {
-	if (bDesignTimePreview || !Session.IsValid() || !bHasCachedPaintGeometry)
+	if (bDesignTimePreview || !Session.IsValid() || !bHasCachedDesktopGeometry)
 	{
 		return;
 	}
@@ -589,7 +620,7 @@ void SAcceleratedWebView::UpdateDynamicPassthroughVisibility(const FVector2D& Sc
 
 	// Bidirectional drag latch: if the user started dragging in the transparent UE 3D scene (not captured by UI)
 	// and sweeps the cursor across a web panel while still holding a mouse button, stay HitTestInvisible so 3D camera drag never stutters!
-	if (OptionalMouseEvent)
+	if (bAllowSceneDragLatch && OptionalMouseEvent)
 	{
 		const bool bAnyMouseBtnPressed =
 			OptionalMouseEvent->IsMouseButtonDown(EKeys::LeftMouseButton) ||
@@ -605,7 +636,7 @@ void SAcceleratedWebView::UpdateDynamicPassthroughVisibility(const FVector2D& Sc
 		}
 	}
 
-	const bool bInsideRect = CachedPaintGeometry.IsUnderLocation(ScreenSpacePos);
+	const bool bInsideRect = CachedDesktopGeometry.IsUnderLocation(ScreenSpacePos);
 	if (!bInsideRect)
 	{
 		UpdateCursorOverUiState(false);
@@ -618,7 +649,7 @@ void SAcceleratedWebView::UpdateDynamicPassthroughVisibility(const FVector2D& Sc
 
 	float NormU = 0.0f, NormV = 0.0f;
 	int32 CssX = 0, CssY = 0;
-	ComputeWebCoordinates(CachedPaintGeometry, ScreenSpacePos, NormU, NormV, CssX, CssY);
+	ComputeWebCoordinates(CachedDesktopGeometry, ScreenSpacePos, NormU, NormV, CssX, CssY);
 
 	// Even when HitTestInvisible, dispatch passive MouseMove via leading-edge throttle so hover tooltips & CSS probes stay instant!
 	if (OptionalMouseEvent)
@@ -638,23 +669,23 @@ void SAcceleratedWebView::UpdateDynamicPassthroughVisibility(const FVector2D& Sc
 
 bool SAcceleratedWebView::HandlePreProcessMouseMove(const FPointerEvent& MouseEvent)
 {
-	if (bFastFlickHandledDown && Session.IsValid() && bHasCachedPaintGeometry)
+	if (bFastFlickHandledDown && Session.IsValid() && bHasCachedDesktopGeometry)
 	{
 		// Fast-flick drag latch: swallow all drag mouse moves so underlying UE 3D scene NEVER receives drag input!
 		float NormU = 0.0f, NormV = 0.0f;
 		int32 CssX = 0, CssY = 0;
-		ComputeWebCoordinates(CachedPaintGeometry, MouseEvent.GetScreenSpacePosition(), NormU, NormV, CssX, CssY);
+		ComputeWebCoordinates(CachedDesktopGeometry, MouseEvent.GetScreenSpacePosition(), NormU, NormV, CssX, CssY);
 		SubmitOrCoalesceMouseMove(FIntPoint(CssX, CssY), BuildCefMouseModifiers(MouseEvent));
 		return true;
 	}
 
-	UpdateDynamicPassthroughVisibility(MouseEvent.GetScreenSpacePosition(), &MouseEvent);
+	UpdateDynamicPassthroughVisibility(MouseEvent.GetScreenSpacePosition(), &MouseEvent, true);
 	return false; // Never swallow normal non-fast-flick mouse moves (Slate capture handles bMouseCapturedByUi)
 }
 
 bool SAcceleratedWebView::HandlePreProcessMouseDown(const FPointerEvent& MouseEvent)
 {
-	if (bDesignTimePreview || !Session.IsValid() || !bHasCachedPaintGeometry || !GetVisibility().IsVisible())
+	if (bDesignTimePreview || !Session.IsValid() || !bHasCachedDesktopGeometry || !GetVisibility().IsVisible())
 	{
 		return false;
 	}
@@ -666,13 +697,13 @@ bool SAcceleratedWebView::HandlePreProcessMouseDown(const FPointerEvent& MouseEv
 	}
 
 	const bool bWasHitTestInvisible = !GetVisibility().IsHitTestVisible();
-	UpdateDynamicPassthroughVisibility(ScreenPos, &MouseEvent);
+	UpdateDynamicPassthroughVisibility(ScreenPos, &MouseEvent, false);
 
 	// Fast-flick protection: if user flicked from transparent space onto an opaque web button and clicked
 	// within the same frame before FHittestGrid rebuilt, handle the click immediately so zero clicks leak to UE scene!
-	if ((bWasHitTestInvisible || bFastFlickHandledDown) && bCursorOverOpaqueUi && CachedPaintGeometry.IsUnderLocation(ScreenPos))
+	if ((bWasHitTestInvisible || bFastFlickHandledDown) && bCursorOverOpaqueUi && CachedDesktopGeometry.IsUnderLocation(ScreenPos))
 	{
-		const FReply Reply = OnMouseButtonDown(CachedPaintGeometry, MouseEvent);
+		const FReply Reply = OnMouseButtonDown(CachedDesktopGeometry, MouseEvent);
 		if (Reply.IsEventHandled())
 		{
 			bFastFlickHandledDown = true;
@@ -694,7 +725,7 @@ bool SAcceleratedWebView::HandlePreProcessMouseUp(const FPointerEvent& MouseEven
 		return false;
 	}
 
-	OnMouseButtonUp(CachedPaintGeometry, MouseEvent);
+	OnMouseButtonUp(CachedDesktopGeometry, MouseEvent);
 
 	const bool bAnyButtonStillPressed =
 		MouseEvent.IsMouseButtonDown(EKeys::LeftMouseButton) ||
@@ -709,7 +740,7 @@ bool SAcceleratedWebView::HandlePreProcessMouseUp(const FPointerEvent& MouseEven
 
 bool SAcceleratedWebView::HandlePreProcessMouseWheel(const FPointerEvent& WheelEvent)
 {
-	if (bDesignTimePreview || !Session.IsValid() || !bHasCachedPaintGeometry || !GetVisibility().IsVisible())
+	if (bDesignTimePreview || !Session.IsValid() || !bHasCachedDesktopGeometry || !GetVisibility().IsVisible())
 	{
 		return false;
 	}
@@ -721,14 +752,14 @@ bool SAcceleratedWebView::HandlePreProcessMouseWheel(const FPointerEvent& WheelE
 	}
 
 	const bool bWasHitTestInvisible = !GetVisibility().IsHitTestVisible();
-	UpdateDynamicPassthroughVisibility(ScreenPos, nullptr);
+	UpdateDynamicPassthroughVisibility(ScreenPos, nullptr, false);
 
 	// If pointer is over opaque UI (especially on fast-flick or during UI drag), block UE 3D camera zoom!
-	if ((bWasHitTestInvisible || bFastFlickHandledDown || bMouseCapturedByUi) && bCursorOverOpaqueUi && CachedPaintGeometry.IsUnderLocation(ScreenPos))
+	if ((bWasHitTestInvisible || bFastFlickHandledDown || bMouseCapturedByUi) && bCursorOverOpaqueUi && CachedDesktopGeometry.IsUnderLocation(ScreenPos))
 	{
 		if (bEnableMouseWheel)
 		{
-			OnMouseWheel(CachedPaintGeometry, WheelEvent);
+			OnMouseWheel(CachedDesktopGeometry, WheelEvent);
 		}
 		return true;
 	}

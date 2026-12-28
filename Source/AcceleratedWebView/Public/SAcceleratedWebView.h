@@ -63,6 +63,12 @@ public:
 	/** Pure unit-testable helper for MouseMove coalescing queue. */
 	static bool CoalesceMouseMove(bool& bInOutHasPending, FIntPoint& InOutPos, uint32& InOutMods, FIntPoint NewPos, uint32 NewMods);
 
+	/** Pure unit-testable helper: converts OnPaint's window-local AllottedGeometry into virtual-desktop space. */
+	static FGeometry ConvertPaintGeometryToDesktop(const FGeometry& PaintGeometry, const FVector2D& WindowToDesktopOffset);
+
+	/** Pure unit-testable helper: maps a virtual-desktop pointer position to normalized UV and CSS logical coordinates. */
+	static void ComputeWebCoordinates(const FGeometry& DesktopGeometry, const FVector2D& ScreenSpacePos, float& OutNormU, float& OutNormV, int32& OutCssX, int32& OutCssY);
+
 	//~ SWidget interface
 	virtual FVector2D ComputeDesiredSize(float LayoutScaleMultiplier) const override;
 	virtual void Tick(const FGeometry& AllottedGeometry, const double InCurrentTime, const float InDeltaTime) override;
@@ -93,12 +99,11 @@ public:
 
 private:
 	EWebViewHitTestMode GetEffectiveHitTestMode() const;
-	void ComputeWebCoordinates(const FGeometry& MyGeometry, const FVector2D& ScreenSpacePos, float& OutNormU, float& OutNormV, int32& OutCssX, int32& OutCssY) const;
 	uint32 BuildCefInputModifiers(const FInputEvent& InputEvent) const;
 	uint32 BuildCefMouseModifiers(const FPointerEvent& MouseEvent) const;
 	void UpdateCursorOverUiState(bool bNewOverUi);
 	bool IsPointerTargetingThisWebViewWindow(const FVector2D& ScreenSpacePos) const;
-	void UpdateDynamicPassthroughVisibility(const FVector2D& ScreenSpacePos, const FPointerEvent* OptionalMouseEvent);
+	void UpdateDynamicPassthroughVisibility(const FVector2D& ScreenSpacePos, const FPointerEvent* OptionalMouseEvent, bool bAllowSceneDragLatch);
 	bool HandlePreProcessMouseMove(const FPointerEvent& MouseEvent);
 	bool HandlePreProcessMouseDown(const FPointerEvent& MouseEvent);
 	bool HandlePreProcessMouseUp(const FPointerEvent& MouseEvent);
@@ -117,10 +122,11 @@ private:
 	TSharedPtr<FAcceleratedWebViewImeHandler> ImeHandler;
 	TWeakObjectPtr<UAcceleratedWebViewTexture> TextureWeak;
 	FSlateBrush WebBrush;
-	mutable FGeometry CachedPaintGeometry;
+	/** Always stored in virtual-desktop (screen) space so hit-testing & IME align across secondary monitors and windowed mode. */
+	mutable FGeometry CachedDesktopGeometry;
 	mutable TWeakPtr<SWindow> CachedOwnerWindow;
-	mutable uint64 LastPaintFrameCounter = 0;
-	mutable bool bHasCachedPaintGeometry = false;
+	mutable uint64 LastActiveFrameCounter = 0;
+	mutable bool bHasCachedDesktopGeometry = false;
 
 	EWebViewHitTestMode HitTestMode = EWebViewHitTestMode::AlphaAndCssHybrid;
 	float WebRenderScale = 1.0f;

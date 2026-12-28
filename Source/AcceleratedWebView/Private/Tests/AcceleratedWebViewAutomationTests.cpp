@@ -74,6 +74,104 @@ bool FAwvProtocolAndHitTestAutomationTest::RunTest(const FString& /*Parameters*/
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FAwvMultiMonitorAndWindowedGeometryTest,
+	"AcceleratedWebView.Core.MultiMonitorAndWindowedDesktopGeometry",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::ProductFilter)
+
+bool FAwvMultiMonitorAndWindowedGeometryTest::RunTest(const FString& /*Parameters*/)
+{
+	// Simulate an embedded PIE viewport widget placed at window-local offset (200, 120) inside an SWindow,
+	// with logical local size 1280x720, across 4 desktop window configurations:
+	//   1) Primary fullscreen/maximized: WindowOffset = (0, 0), Scale = 1.0
+	//   2) Primary windowed:             WindowOffset = (360, 180), Scale = 1.0
+	//   3) Right secondary monitor (DPI):WindowOffset = (2560, 80), Scale = 1.25
+	//   4) Left secondary monitor (-X):  WindowOffset = (-1920, -40), Scale = 1.0
+	struct FMonitorScenario
+	{
+		const TCHAR* Name;
+		FVector2D WindowOffset;
+		float DpiScale;
+		FVector2D LocalViewportOffset;
+		FVector2D LocalViewportSize;
+		FVector2D TargetCssPoint;
+	};
+
+	const FMonitorScenario Scenarios[] = {
+		{ TEXT("PrimaryFullscreen"),     FVector2D(0.0, 0.0),      1.0f,  FVector2D(200.0, 120.0), FVector2D(1280.0, 720.0), FVector2D(160.0, 360.0) },
+		{ TEXT("PrimaryWindowed"),       FVector2D(360.0, 180.0),  1.0f,  FVector2D(200.0, 120.0), FVector2D(1280.0, 720.0), FVector2D(160.0, 360.0) },
+		{ TEXT("RightSecondaryMixedDpi"),FVector2D(2560.0, 80.0),  1.25f, FVector2D(200.0, 120.0), FVector2D(1280.0, 720.0), FVector2D(160.0, 360.0) },
+		{ TEXT("LeftSecondaryNegativeX"),FVector2D(-1920.0, -40.0),1.0f,  FVector2D(200.0, 120.0), FVector2D(1280.0, 720.0), FVector2D(160.0, 360.0) },
+	};
+
+	TSharedRef<SWidget> DummyWidget = SNew(SBox);
+	TSharedRef<FAcceleratedWebViewImeHandler> ImeHandler = MakeShared<FAcceleratedWebViewImeHandler>(DummyWidget);
+	TSharedPtr<FAcceleratedWebViewTextInputMethodContext> ImeCtx = ImeHandler->GetOrCreateContextForTest();
+	if (!TestTrue(TEXT("IME context created for multi-monitor geometry test"), ImeCtx.IsValid()))
+	{
+		return false;
+	}
+
+	for (const FMonitorScenario& S : Scenarios)
+	{
+		// Build the EXACT Window-Local FGeometry passed to OnPaint (origin at SWindow top-left = (0,0), DPI scaled)
+		const FGeometry WindowLocalRoot = FGeometry::MakeRoot(
+			FVector2D(1920.0, 1080.0),
+			FSlateLayoutTransform(S.DpiScale, FVector2D::ZeroVector));
+		const FGeometry PaintAllottedGeometry = WindowLocalRoot.MakeChild(
+			S.LocalViewportSize,
+			FSlateLayoutTransform(1.0f, S.LocalViewportOffset));
+
+		// Convert OnPaint's Window-Local geometry to Desktop-Screen space via WindowToDesktopOffset
+		const FGeometry DesktopGeometry = SAcceleratedWebView::ConvertPaintGeometryToDesktop(PaintAllottedGeometry, S.WindowOffset);
+
+		// Compute true desktop cursor coordinate corresponding to TargetCssPoint inside the web viewport:
+		// DesktopPos = WindowOffset + (LocalViewportOffset + TargetCssPoint) * DpiScale
+		const FVector2D ExpectedDesktopPos = S.WindowOffset + (S.LocalViewportOffset + S.TargetCssPoint) * S.DpiScale;
+
+		// Verify raw Window-Local geometry FAILS on secondary monitors (proving regression coverage!)
+		if (FMath::Abs(S.WindowOffset.X) > 1500.0)
+		{
+			TestFalse(FString::Printf(TEXT("[%s] Raw Window-Local OnPaint geometry must NOT contain secondary-monitor desktop cursor"), S.Name),
+				PaintAllottedGeometry.IsUnderLocation(ExpectedDesktopPos));
+		}
+
+		// Verify converted DesktopGeometry succeeds across ALL monitors & windowed offsets
+		TestTrue(FString::Printf(TEXT("[%s] Converted DesktopGeometry must contain desktop cursor"), S.Name),
+			DesktopGeometry.IsUnderLocation(ExpectedDesktopPos));
+
+		float NormU = 0.0f, NormV = 0.0f;
+		int32 CssX = 0, CssY = 0;
+		SAcceleratedWebView::ComputeWebCoordinates(DesktopGeometry, ExpectedDesktopPos, NormU, NormV, CssX, CssY);
+
+		const float ExpectedU = static_cast<float>(S.TargetCssPoint.X / S.LocalViewportSize.X);
+		const float ExpectedV = static_cast<float>(S.TargetCssPoint.Y / S.LocalViewportSize.Y);
+		TestTrue(FString::Printf(TEXT("[%s] NormU matches %.4f (got %.4f)"), S.Name, ExpectedU, NormU), FMath::IsNearlyEqual(NormU, ExpectedU, 0.001f));
+		TestTrue(FString::Printf(TEXT("[%s] NormV matches %.4f (got %.4f)"), S.Name, ExpectedV, NormV), FMath::IsNearlyEqual(NormV, ExpectedV, 0.001f));
+		TestEqual(FString::Printf(TEXT("[%s] CssX matches"), S.Name), CssX, FMath::RoundToInt(S.TargetCssPoint.X));
+		TestEqual(FString::Printf(TEXT("[%s] CssY matches"), S.Name), CssY, FMath::RoundToInt(S.TargetCssPoint.Y));
+
+		// Also verify Slate IME candidate bounds anchor accurately on secondary monitor & windowed mode
+		ImeHandler->UpdateCachedGeometry(DesktopGeometry);
+		ImeCtx->UpdateFocusedElementBounds(FIntRect(
+			FMath::RoundToInt(S.TargetCssPoint.X),
+			FMath::RoundToInt(S.TargetCssPoint.Y),
+			FMath::RoundToInt(S.TargetCssPoint.X) + 240,
+			FMath::RoundToInt(S.TargetCssPoint.Y) + 36));
+		FVector2D ImePos = FVector2D::ZeroVector;
+		FVector2D ImeSize = FVector2D::ZeroVector;
+		ImeCtx->GetTextBounds(0, 0, ImePos, ImeSize);
+		TestTrue(FString::Printf(TEXT("[%s] IME candidate X aligns with desktop pos %.1f (got %.1f)"), S.Name, ExpectedDesktopPos.X, ImePos.X),
+			FMath::IsNearlyEqual(ImePos.X, ExpectedDesktopPos.X, 1.0));
+		TestTrue(FString::Printf(TEXT("[%s] IME candidate Y aligns with desktop pos %.1f (got %.1f)"), S.Name, ExpectedDesktopPos.Y, ImePos.Y),
+			FMath::IsNearlyEqual(ImePos.Y, ExpectedDesktopPos.Y, 1.0));
+		TestTrue(FString::Printf(TEXT("[%s] IME candidate width scales by DPI (%.1f)"), S.Name, 240.0 * S.DpiScale),
+			FMath::IsNearlyEqual(ImeSize.X, 240.0 * S.DpiScale, 1.0));
+	}
+
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 	FAwvEndToEndGpuSharedTextureTest,
 	"AcceleratedWebView.GPU.HostSharedTextureAndAlphaMask",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::ProductFilter)
