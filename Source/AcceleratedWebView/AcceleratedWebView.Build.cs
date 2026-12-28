@@ -35,6 +35,16 @@ public class AcceleratedWebView : ModuleRules
 
 		if (Target.Platform == UnrealTargetPlatform.Win64)
 		{
+			if (Target.Configuration != UnrealTargetConfiguration.Shipping)
+			{
+				PublicSystemLibraries.AddRange(new string[]
+				{
+					"mfplat.lib",
+					"mfreadwrite.lib",
+					"mfuuid.lib"
+				});
+			}
+
 			string HostExePath = Path.Combine(PluginDirectory, "Binaries", "Win64", "CEF128Host", "AcceleratedWebViewHost.exe");
 			if (File.Exists(HostExePath))
 			{

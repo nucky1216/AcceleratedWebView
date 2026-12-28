@@ -15,7 +15,9 @@
 #include "include/cef_load_handler.h"
 #include "include/cef_render_handler.h"
 #include "include/cef_render_process_handler.h"
+#include "include/cef_scheme.h"
 #include "include/cef_v8.h"
+#include "include/cef_version.h"
 
 #include <atomic>
 #include <functional>
@@ -106,6 +108,9 @@ public:
 	virtual bool OnBeforePopup(
 		CefRefPtr<CefBrowser> InBrowser,
 		CefRefPtr<CefFrame> Frame,
+#if CEF_VERSION_MAJOR >= 131
+		int PopupId,
+#endif
 		const CefString& TargetUrl,
 		const CefString& TargetFrameName,
 		CefLifeSpanHandler::WindowOpenDisposition TargetDisposition,
@@ -170,6 +175,7 @@ public:
 	virtual CefRefPtr<CefBrowserProcessHandler> GetBrowserProcessHandler() override { return this; }
 	virtual CefRefPtr<CefRenderProcessHandler> GetRenderProcessHandler() override { return this; }
 
+	virtual void OnRegisterCustomSchemes(CefRawPtr<CefSchemeRegistrar> Registrar) override;
 	virtual void OnBeforeCommandLineProcessing(const CefString& ProcessType, CefRefPtr<CefCommandLine> CommandLine) override;
 	virtual void OnContextCreated(CefRefPtr<CefBrowser> Browser, CefRefPtr<CefFrame> Frame, CefRefPtr<CefV8Context> Context) override;
 	virtual void OnFocusedNodeChanged(CefRefPtr<CefBrowser> Browser, CefRefPtr<CefFrame> Frame, CefRefPtr<CefDOMNode> Node) override;

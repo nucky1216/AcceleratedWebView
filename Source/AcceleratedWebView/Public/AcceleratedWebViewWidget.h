@@ -240,6 +240,13 @@ public:
 	UFUNCTION(BlueprintCallable, BlueprintPure, Category = "WebView|Debug", meta = (DisplayName = "获取内置测试页URL"))
 	static FString GetBuiltInDemoPageURL();
 
+	/**
+	 * 将本地磁盘文件路径（如 "D:\\Videos\\bg.mp4" 或项目相对路径 "Content/Movies/bg.mp4"）
+	 * 转换为可供任意内嵌网页 <video src="..."> 跨域流式播放的 awvlocal:// URL（完整支持 HTTP 206 Range 循环与拖拽）。
+	 */
+	UFUNCTION(BlueprintCallable, BlueprintPure, Category = "WebView|Media", meta = (DisplayName = "本地路径转视频URL (awvlocal)"))
+	static FString MakeLocalMediaURL(const FString& LocalFilePath);
+
 	//~ UWidget interface
 	virtual void SynchronizeProperties() override;
 	virtual void ReleaseSlateResources(bool bReleaseChildren) override;

@@ -33,6 +33,60 @@ FString UAcceleratedWebView::GetBuiltInDemoPageURL()
 	return TEXT("about:blank");
 }
 
+FString UAcceleratedWebView::MakeLocalMediaURL(const FString& LocalFilePath)
+{
+	FString Trimmed = LocalFilePath;
+	Trimmed.TrimStartAndEndInline();
+	if (Trimmed.IsEmpty())
+	{
+		return FString();
+	}
+
+	if (Trimmed.StartsWith(TEXT("awvlocal://"), ESearchCase::IgnoreCase) ||
+		Trimmed.StartsWith(TEXT("http://"), ESearchCase::IgnoreCase) ||
+		Trimmed.StartsWith(TEXT("https://"), ESearchCase::IgnoreCase))
+	{
+		return Trimmed;
+	}
+
+	FString Normalized = Trimmed;
+	Normalized.ReplaceInline(TEXT("\\"), TEXT("/"));
+	const bool bIsAbsoluteDrive = (Normalized.Len() >= 2 && FChar::IsAlpha(Normalized[0]) && Normalized[1] == TEXT(':'));
+	const bool bIsRelative = !bIsAbsoluteDrive && !Normalized.StartsWith(TEXT("/"));
+
+	FString Prefix = bIsRelative ? TEXT("awvlocal://project/") : TEXT("awvlocal://local/");
+	while (Normalized.StartsWith(TEXT("/")))
+	{
+		Normalized.RightChopInline(1);
+	}
+
+	// Percent-encode UTF-8 bytes except unreserved URL chars, '/', and ':' (for Windows drive letter)
+	FTCHARToUTF8 Utf8(*Normalized);
+	const char* Bytes = Utf8.Get();
+	const int32 Len = Utf8.Length();
+	FString Encoded;
+	Encoded.Reserve(Len * 2);
+	for (int32 i = 0; i < Len; ++i)
+	{
+		const uint8 C = static_cast<uint8>(Bytes[i]);
+		const bool bSafe =
+			(C >= 'A' && C <= 'Z') ||
+			(C >= 'a' && C <= 'z') ||
+			(C >= '0' && C <= '9') ||
+			C == '-' || C == '_' || C == '.' || C == '~' || C == '/' || C == ':';
+		if (bSafe)
+		{
+			Encoded.AppendChar(static_cast<TCHAR>(C));
+		}
+		else
+		{
+			Encoded += FString::Printf(TEXT("%%%02X"), static_cast<uint32>(C));
+		}
+	}
+
+	return Prefix + Encoded;
+}
+
 FString UAcceleratedWebView::ResolveEffectiveUrl(const FString& InUrl) const
 {
 	if (InUrl.Equals(TEXT("awv://demo"), ESearchCase::IgnoreCase))

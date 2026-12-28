@@ -9,12 +9,25 @@
 #include "AcceleratedWebViewRHIBridge.h"
 #include "AcceleratedWebViewSubsystem.h"
 #include "AcceleratedWebViewTexture.h"
+#include "AcceleratedWebViewWidget.h"
 #include "SAcceleratedWebView.h"
 
 #include "Engine/Engine.h"
 #include "RenderingThread.h"
+#include "HAL/FileManager.h"
 #include "HAL/PlatformProcess.h"
+#include "Misc/Paths.h"
 #include "Widgets/Layout/SBox.h"
+
+#if PLATFORM_WINDOWS
+#include "Windows/AllowWindowsPlatformTypes.h"
+#include <mfapi.h>
+#include <mfidl.h>
+#include <mfreadwrite.h>
+#include <mferror.h>
+#include <wrl/client.h>
+#include "Windows/HideWindowsPlatformTypes.h"
+#endif
 
 #if WITH_DEV_AUTOMATION_TESTS
 
@@ -643,6 +656,298 @@ bool FAwvSlateImeEndToEndTest::RunTest(const FString& /*Parameters*/)
 	TestTex->RemoveFromRoot();
 	Subsystem->ShutdownHostProcess();
 	return true;
+}
+
+#if PLATFORM_WINDOWS
+namespace
+{
+	// Generates a valid, self-contained 320x180 30fps H.264 (AVC1) MP4 file via native Windows Media Foundation
+	// so automation tests require zero external ffmpeg.exe dependencies.
+	bool GenerateSyntheticH264Mp4(const FString& OutputPath, uint32 Width, uint32 Height, uint32 FrameCount, FString& OutError)
+	{
+		using Microsoft::WRL::ComPtr;
+
+		IFileManager::Get().MakeDirectory(*FPaths::GetPath(OutputPath), true);
+		IFileManager::Get().Delete(*OutputPath, false, true, true);
+
+		const HRESULT CoHr = ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+		const bool bShouldCoUninit = (CoHr == S_OK || CoHr == S_FALSE);
+
+		HRESULT Hr = ::MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET);
+		if (FAILED(Hr))
+		{
+			OutError = FString::Printf(TEXT("MFStartup failed: 0x%08X"), static_cast<uint32>(Hr));
+			if (bShouldCoUninit) { ::CoUninitialize(); }
+			return false;
+		}
+
+		bool bSuccess = false;
+		{
+			ComPtr<IMFAttributes> Attrs;
+			::MFCreateAttributes(&Attrs, 1);
+			if (Attrs)
+			{
+				Attrs->SetUINT32(MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1u);
+			}
+
+			ComPtr<IMFSinkWriter> Writer;
+			Hr = ::MFCreateSinkWriterFromURL(*OutputPath, nullptr, Attrs.Get(), &Writer);
+			if (SUCCEEDED(Hr) && Writer)
+			{
+				constexpr uint32 Fps = 30;
+				constexpr int64 FrameDuration100Ns = 10000000ll / Fps;
+
+				ComPtr<IMFMediaType> OutType;
+				::MFCreateMediaType(&OutType);
+				OutType->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
+				OutType->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_H264);
+				OutType->SetUINT32(MF_MT_AVG_BITRATE, 800000);
+				OutType->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
+				MFSetAttributeSize(OutType.Get(), MF_MT_FRAME_SIZE, Width, Height);
+				MFSetAttributeRatio(OutType.Get(), MF_MT_FRAME_RATE, Fps, 1);
+				MFSetAttributeRatio(OutType.Get(), MF_MT_PIXEL_ASPECT_RATIO, 1, 1);
+
+				DWORD StreamIndex = 0;
+				Hr = Writer->AddStream(OutType.Get(), &StreamIndex);
+				if (SUCCEEDED(Hr))
+				{
+					ComPtr<IMFMediaType> InType;
+					::MFCreateMediaType(&InType);
+					InType->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
+					InType->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_RGB32);
+					InType->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
+					MFSetAttributeSize(InType.Get(), MF_MT_FRAME_SIZE, Width, Height);
+					MFSetAttributeRatio(InType.Get(), MF_MT_FRAME_RATE, Fps, 1);
+					MFSetAttributeRatio(InType.Get(), MF_MT_PIXEL_ASPECT_RATIO, 1, 1);
+					Hr = Writer->SetInputMediaType(StreamIndex, InType.Get(), nullptr);
+				}
+
+				if (SUCCEEDED(Hr))
+				{
+					Hr = Writer->BeginWriting();
+				}
+
+				const DWORD BufferBytes = Width * Height * 4;
+				for (uint32 FrameIdx = 0; SUCCEEDED(Hr) && FrameIdx < FrameCount; ++FrameIdx)
+				{
+					ComPtr<IMFMediaBuffer> Buffer;
+					Hr = ::MFCreateMemoryBuffer(BufferBytes, &Buffer);
+					if (FAILED(Hr)) break;
+
+					BYTE* Dst = nullptr;
+					Hr = Buffer->Lock(&Dst, nullptr, nullptr);
+					if (SUCCEEDED(Hr) && Dst)
+					{
+						// Solid vibrant cyan/emerald RGB32 frame (BGRA byte order) so rendered video pixels are unmistakably opaque
+						const uint8 B = static_cast<uint8>(180 + (FrameIdx * 3) % 60);
+						const uint8 G = static_cast<uint8>(210);
+						const uint8 R = static_cast<uint8>(20 + (FrameIdx * 5) % 80);
+						uint32* Pixels = reinterpret_cast<uint32*>(Dst);
+						const uint32 PixelVal = (0xFFu << 24) | (static_cast<uint32>(R) << 16) | (static_cast<uint32>(G) << 8) | static_cast<uint32>(B);
+						for (uint32 i = 0; i < Width * Height; ++i)
+						{
+							Pixels[i] = PixelVal;
+						}
+						Buffer->Unlock();
+						Buffer->SetCurrentLength(BufferBytes);
+					}
+
+					ComPtr<IMFSample> Sample;
+					Hr = ::MFCreateSample(&Sample);
+					if (SUCCEEDED(Hr) && Sample)
+					{
+						Sample->AddBuffer(Buffer.Get());
+						Sample->SetSampleTime(static_cast<int64>(FrameIdx) * FrameDuration100Ns);
+						Sample->SetSampleDuration(FrameDuration100Ns);
+						Hr = Writer->WriteSample(StreamIndex, Sample.Get());
+					}
+				}
+
+				if (SUCCEEDED(Hr))
+				{
+					Hr = Writer->Finalize();
+				}
+				if (SUCCEEDED(Hr))
+				{
+					bSuccess = IFileManager::Get().FileSize(*OutputPath) > 512;
+				}
+				else
+				{
+					OutError = FString::Printf(TEXT("MF SinkWriter H.264 encode failed: 0x%08X"), static_cast<uint32>(Hr));
+				}
+			}
+			else
+			{
+				OutError = FString::Printf(TEXT("MFCreateSinkWriterFromURL failed: 0x%08X"), static_cast<uint32>(Hr));
+			}
+		}
+
+		::MFShutdown();
+		if (bShouldCoUninit)
+		{
+			::CoUninitialize();
+		}
+		return bSuccess;
+	}
+}
+#endif // PLATFORM_WINDOWS
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FAwvLocalH264VideoEndToEndTest,
+	"AcceleratedWebView.Media.LocalH264VideoAndRangeStream",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::ProductFilter)
+
+bool FAwvLocalH264VideoEndToEndTest::RunTest(const FString& /*Parameters*/)
+{
+	// 1. Unit-test MakeLocalMediaURL path conversion (absolute Windows drive, Chinese chars, project-relative, passthrough)
+	TestEqual(TEXT("Absolute Windows drive path -> awvlocal://local/"),
+		UAcceleratedWebView::MakeLocalMediaURL(TEXT("D:\\Videos\\bg_4k.mp4")),
+		TEXT("awvlocal://local/D:/Videos/bg_4k.mp4"));
+	TestEqual(TEXT("Relative project path -> awvlocal://project/"),
+		UAcceleratedWebView::MakeLocalMediaURL(TEXT("Content/Movies/intro.mp4")),
+		TEXT("awvlocal://project/Content/Movies/intro.mp4"));
+	TestEqual(TEXT("Spaces percent-encoded properly"),
+		UAcceleratedWebView::MakeLocalMediaURL(TEXT("E:\\My Videos\\demo 01.mp4")),
+		TEXT("awvlocal://local/E:/My%20Videos/demo%2001.mp4"));
+
+#if !PLATFORM_WINDOWS
+	return true;
+#else
+	if (!FApp::CanEverRender() || !GDynamicRHI || GDynamicRHI->GetInterfaceType() == ERHIInterfaceType::Null)
+	{
+		AddInfo(TEXT("Skipping live H.264 playback test in headless NullRHI mode."));
+		return true;
+	}
+
+	const FString TestMp4Path = FPaths::ConvertRelativePathToFull(FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("Temp/awv_test_h264.mp4")));
+	FString EncodeErr;
+	if (!TestTrue(FString::Printf(TEXT("Generate real H.264 MP4 via Media Foundation (%s)"), *EncodeErr),
+		GenerateSyntheticH264Mp4(TestMp4Path, 320, 180, 30, EncodeErr)))
+	{
+		AddError(EncodeErr);
+		return false;
+	}
+
+	const FString VideoUrl = UAcceleratedWebView::MakeLocalMediaURL(TestMp4Path);
+
+	UAcceleratedWebViewSubsystem* Subsystem = GEngine ? GEngine->GetEngineSubsystem<UAcceleratedWebViewSubsystem>() : nullptr;
+	if (!TestNotNull(TEXT("UAcceleratedWebViewSubsystem must exist"), Subsystem))
+	{
+		return false;
+	}
+
+	UAcceleratedWebViewTexture* TestTex = NewObject<UAcceleratedWebViewTexture>(GetTransientPackage(), NAME_None, RF_Transient);
+	TestTex->AddToRoot();
+	TestTex->UpdateResource();
+	FlushRenderingCommands();
+
+	// Place the H.264 <video> centered over a transparent page, verify:
+	//  - video.canPlayType('video/mp4; codecs="avc1.42E01E"') === "probably"
+	//  - HTTP 206 Partial Content Range response via awvlocal://
+	//  - Real H.264 decode & active frame playback advancing currentTime + rendering opaque video pixels into GPU shared texture!
+	const FString Html = FString::Printf(TEXT(
+		"<!DOCTYPE html><html><body style='margin:0;width:100vw;height:100vh;background:transparent;'>"
+		"<video id='bgv' autoplay loop muted playsinline style='position:fixed;left:25vw;top:25vh;width:50vw;height:50vh;object-fit:cover;' src='%s'></video>"
+		"<script>"
+		"const v = document.getElementById('bgv');"
+		"const canPlay = v.canPlayType('video/mp4; codecs=\"avc1.42E01E\"');"
+		"if (window.ue5) window.ue5('H264CodecCheck', canPlay);"
+		"fetch('%s', { headers: { Range: 'bytes=0-255' } }).then(r => {"
+		"  if (window.ue5) window.ue5('RangeCheck', r.status + '|' + (r.headers.get('content-range') || ''));"
+		"}).catch(e => { if (window.ue5) window.ue5('RangeCheck', 'ERR:' + e.message); });"
+		"v.addEventListener('error', () => { if (window.ue5) window.ue5('VideoErr', String(v.error ? v.error.code : -1)); });"
+		"setInterval(() => {"
+		"  if (v.readyState >= 2 && v.videoWidth > 0 && v.currentTime > 0.05) {"
+		"    if (window.ue5) window.ue5('VideoPlaying', v.videoWidth + 'x' + v.videoHeight + '|' + v.readyState + '|' + v.currentTime.toFixed(2));"
+		"  }"
+		"}, 100);"
+		"</script></body></html>"),
+		*VideoUrl,
+		*VideoUrl);
+
+	FAcceleratedWebViewCreateOptions Opts;
+	Opts.Width = 640;
+	Opts.Height = 360;
+	Opts.DeviceScaleFactor = 1.0f;
+	Opts.TargetFrameRate = 60;
+	Opts.bTransparentBackground = true;
+	Opts.bUseGpuSharedTexture = true;
+	Opts.AlphaThreshold = 10;
+	Opts.InitialHtml = Html;
+
+	TSharedPtr<FAcceleratedWebViewSession> Session = Subsystem->CreateWebViewSession(Opts, TestTex);
+	if (!TestTrue(TEXT("H.264 media test session created"), Session.IsValid()))
+	{
+		TestTex->RemoveFromRoot();
+		return false;
+	}
+
+	FString CodecSupport;
+	FString RangeResult;
+	FString PlayingReport;
+	FString VideoErr;
+
+	Session->OnJsMessage.BindLambda([&](const FString& EventName, const FString& Payload)
+	{
+		if (EventName == TEXT("H264CodecCheck"))      { CodecSupport = Payload; }
+		else if (EventName == TEXT("RangeCheck"))     { RangeResult = Payload; }
+		else if (EventName == TEXT("VideoPlaying"))   { PlayingReport = Payload; }
+		else if (EventName == TEXT("VideoErr"))       { VideoErr = Payload; }
+	});
+
+	const double StartSec = FPlatformTime::Seconds();
+	bool bCenterOpaque = false;
+	bool bCornerTransparent = false;
+	FAcceleratedWebViewStats Stats;
+
+	while (FPlatformTime::Seconds() - StartSec < 10.0)
+	{
+		Subsystem->PumpMessagesNow();
+		Session->SyncLatestFrameToTexture();
+		FlushRenderingCommands();
+
+		Stats = Session->GetRuntimeStats(false);
+		if (!PlayingReport.IsEmpty() && !RangeResult.IsEmpty() && Stats.AlphaMaskResolution.X > 0 && Stats.TotalAcceleratedFrames >= 2)
+		{
+			bCenterOpaque = Session->EvaluateHitTest(0.50f, 0.50f, EWebViewHitTestMode::AlphaMaskOnly, 320, 180, false);
+			bCornerTransparent = !Session->EvaluateHitTest(0.05f, 0.05f, EWebViewHitTestMode::AlphaMaskOnly, 32, 18, false);
+			if (bCenterOpaque && bCornerTransparent)
+			{
+				break;
+			}
+		}
+		FPlatformProcess::Sleep(0.05f);
+	}
+
+	AddInfo(FString::Printf(
+		TEXT("Live H.264 Test -> RHI=%s | GpuShared=%d | CanPlayH264='%s' | Range='%s' | Playing='%s' | VideoErr='%s' | CenterOpaque=%d | CornerTrans=%d | URL=%s"),
+		*Stats.ActiveRHI,
+		Stats.bGpuSharedTextureActive ? 1 : 0,
+		*CodecSupport,
+		*RangeResult,
+		*PlayingReport,
+		*VideoErr,
+		bCenterOpaque ? 1 : 0,
+		bCornerTransparent ? 1 : 0,
+		*VideoUrl));
+
+	TestEqual(TEXT("CEF runtime MUST natively support H.264 (canPlayType == 'probably')"), CodecSupport, TEXT("probably"));
+	TestTrue(TEXT("awvlocal:// MUST return HTTP 206 Partial Content with Content-Range bytes 0-255/..."),
+		RangeResult.StartsWith(TEXT("206|bytes 0-255/")));
+	TestTrue(TEXT("H.264 <video> must report zero playback error"), VideoErr.IsEmpty());
+	TestTrue(TEXT("H.264 <video> must decode 320x180 frames and actively advance currentTime"),
+		PlayingReport.StartsWith(TEXT("320x180|")));
+	TestTrue(TEXT("Rendered H.264 video frames must appear opaque in GPU shared texture center while corners stay transparent"),
+		bCenterOpaque && bCornerTransparent);
+
+	Session->Close();
+	Session.Reset();
+	FlushRenderingCommands();
+	TestTex->RemoveFromRoot();
+	Subsystem->ShutdownHostProcess();
+	IFileManager::Get().Delete(*TestMp4Path, false, true, true);
+	return true;
+#endif
 }
 
 #endif // WITH_DEV_AUTOMATION_TESTS

@@ -923,19 +923,25 @@ bool FAcceleratedWebViewHostManager::EnsureHostStarted()
 	const uint32 LuidLow = static_cast<uint32>(AdapterLuid & 0xFFFFFFFFull);
 	const uint32 CurrentPid = FPlatformProcess::GetCurrentProcessId();
 
+	const FString ProjectDirFull = FPaths::ConvertRelativePathToFull(FPaths::ProjectDir());
 	FString CmdLine = FString::Printf(
-		TEXT("\"%s\" --cef-runtime-dir=\"%s\" --session-id=%s --parent-pid=%u --adapter-luid=%u,%u --cache-dir=\"%s\""),
+		TEXT("\"%s\" --cef-runtime-dir=\"%s\" --session-id=%s --parent-pid=%u --adapter-luid=%u,%u --cache-dir=\"%s\" --project-dir=\"%s\""),
 		*HostExe,
 		*CefRuntimeDir,
 		*SessionId,
 		CurrentPid,
 		LuidHigh,
 		LuidLow,
-		*CacheDir);
+		*CacheDir,
+		*ProjectDirFull);
 
 	if (Settings->RemoteDebuggingPort > 0)
 	{
 		CmdLine += FString::Printf(TEXT(" --devtools-port=%d"), Settings->RemoteDebuggingPort);
+	}
+	if (!Settings->bEnableLocalMediaScheme)
+	{
+		CmdLine += TEXT(" --disable-local-media-scheme");
 	}
 	if (!FAcceleratedWebViewRHIBridge::SupportsSharedTextureImport())
 	{

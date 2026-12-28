@@ -12,11 +12,14 @@
 #include "AcceleratedWebViewIPCProtocol.h"
 #include "HostCefClient.h"
 #include "HostGpuBridge.h"
+#include "HostLocalScheme.h"
 
 #include "include/cef_app.h"
 #include "include/cef_browser.h"
 #include "include/cef_parser.h"
+#include "include/cef_scheme.h"
 #include "include/cef_task.h"
+#include "include/cef_version.h"
 #include "include/base/cef_callback.h"
 #include "include/wrapper/cef_closure_task.h"
 #include "include/wrapper/cef_helpers.h"
@@ -40,10 +43,12 @@ namespace
 		std::wstring CefRuntimeDir;
 		std::wstring SessionId;
 		std::wstring CacheDir;
+		std::wstring ProjectDir;
 		DWORD ParentPid = 0;
 		uint64_t AdapterLuid = 0;
 		int DevToolsPort = 0;
 		bool bDisableGpu = false;
+		bool bDisableLocalMediaScheme = false;
 	};
 
 	bool ParseArgValue(const std::wstring& Arg, const wchar_t* Prefix, std::wstring& OutVal)
@@ -83,6 +88,10 @@ namespace
 			{
 				Result.CacheDir = Val;
 			}
+			else if (ParseArgValue(Arg, L"--project-dir=", Val))
+			{
+				Result.ProjectDir = Val;
+			}
 			else if (ParseArgValue(Arg, L"--parent-pid=", Val))
 			{
 				Result.ParentPid = static_cast<DWORD>(wcstoul(Val.c_str(), nullptr, 10));
@@ -104,6 +113,10 @@ namespace
 			else if (_wcsicmp(Arg.c_str(), L"--disable-gpu") == 0)
 			{
 				Result.bDisableGpu = true;
+			}
+			else if (_wcsicmp(Arg.c_str(), L"--disable-local-media-scheme") == 0)
+			{
+				Result.bDisableLocalMediaScheme = true;
 			}
 		}
 
@@ -832,6 +845,9 @@ namespace
 			CefWindowInfo WindowInfo;
 			WindowInfo.SetAsWindowless(kNullWindowHandle);
 			WindowInfo.shared_texture_enabled = bWantGpu ? 1 : 0;
+#if CEF_VERSION_MAJOR >= 125
+			WindowInfo.runtime_style = CEF_RUNTIME_STYLE_ALLOY;
+#endif
 
 			CefBrowserSettings BrowserSettings;
 			BrowserSettings.windowless_frame_rate = static_cast<int>(std::clamp(P->TargetFrameRate > 0 ? P->TargetFrameRate : 60u, 1u, 240u));
@@ -946,8 +962,18 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR /
 	if (!Args.CefRuntimeDir.empty())
 	{
 		CefString(&Settings.resources_dir_path) = Args.CefRuntimeDir;
-		const std::wstring LocalesDir = Args.CefRuntimeDir + L"\\Resources\\locales";
-		CefString(&Settings.locales_dir_path) = LocalesDir;
+		// Support both standard CEF distribution layout (<dir>\locales) and UE 5.8 layout (<dir>\Resources\locales)
+		const std::wstring FlatLocalesDir = Args.CefRuntimeDir + L"\\locales";
+		const DWORD FlatAttr = GetFileAttributesW(FlatLocalesDir.c_str());
+		if (FlatAttr != INVALID_FILE_ATTRIBUTES && (FlatAttr & FILE_ATTRIBUTE_DIRECTORY) != 0)
+		{
+			CefString(&Settings.locales_dir_path) = FlatLocalesDir;
+		}
+		else
+		{
+			const std::wstring NestedLocalesDir = Args.CefRuntimeDir + L"\\Resources\\locales";
+			CefString(&Settings.locales_dir_path) = NestedLocalesDir;
+		}
 	}
 
 	if (!Args.CacheDir.empty())
@@ -955,7 +981,7 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR /
 		CreateDirectoryW(Args.CacheDir.c_str(), nullptr);
 		CefString(&Settings.root_cache_path) = Args.CacheDir;
 		CefString(&Settings.cache_path) = Args.CacheDir;
-		const std::wstring LogFile = Args.CacheDir + L"\\awv_cef128.log";
+		const std::wstring LogFile = Args.CacheDir + L"\\awv_cef.log";
 		CefString(&Settings.log_file) = LogFile;
 	}
 
@@ -966,6 +992,11 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR /
 			CloseHandle(ParentProcessHandle);
 		}
 		return 2;
+	}
+
+	if (!Args.bDisableLocalMediaScheme)
+	{
+		CefRegisterSchemeHandlerFactory("awvlocal", "", new FAwvLocalSchemeHandlerFactory(Args.ProjectDir));
 	}
 
 	FHostSessionController Controller(Args, ParentProcessHandle, GpuCtx);

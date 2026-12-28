@@ -37,6 +37,10 @@ public:
 	UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Debug", meta = (DisplayName = "远程DevTools调试端口", ClampMin = "0", ClampMax = "65535"))
 	int32 RemoteDebuggingPort = 9222;
 
+	/** 允许前端通过 awvlocal:// 流式协议（支持 HTTP 206 Range 跳转与循环）直接播放本地 MP4/H.264/WebM 背景视频 */
+	UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Media", meta = (DisplayName = "允许本地媒体流式协议 (awvlocal://)"))
+	bool bEnableLocalMediaScheme = true;
+
 	/** 解析实际可用的 CEF 128 运行时目录路径（校验 libcef.dll 存在） */
 	FString ResolveCefRuntimeDirectory() const;
 

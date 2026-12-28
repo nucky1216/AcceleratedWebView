@@ -254,6 +254,20 @@
 
 ---
 
+### 问题 #13：内嵌前端原生播放本地 H.264 (`.mp4`) 背景视频与 `awvlocal://` 跨域 HTTP 206 流式读取
+
+- **现象与需求**：
+  - 标准开源版 CEF 128（关闭 `proprietary_codecs`）无法直接播放 `<video src="*.mp4">` 中的 H.264/AAC 视频；同时当页面运行在 `http://127.0.0.1:8088/` 等来源时，直接引用 `file:///D:/bg.mp4` 会被 Chromium 安全策略拦截（`Not allowed to load local resource`），且普通静态服务不支持 HTTP `206 Partial Content` Range 请求会导致无法无缝循环/拖动。
+- **核心工程落地与踩坑实证**：
+  1. **利用独立 Host 进程隔离优势无缝升级 H.264 CEF 150**：UE 5.3 插件 DLL 零链接 CEF 头文件/库，升级 `Source/AcceleratedWebViewHost/BuildHost.ps1` 支持 `/std:c++20` 并无需 CMake 直接用 MSVC `/MP` 自动并行构建 `libcef_dll_wrapper.lib`（182 个编译单元，首次 ~40s 后缓存复用），在 `HostCefClient.h/.cpp` 与 `HostMain.cpp` 中通过 `#if CEF_VERSION_MAJOR >= 131` 兼容 `OnBeforePopup` 新增的 `popup_id`、`WindowInfo.runtime_style = CEF_RUNTIME_STYLE_ALLOY` 与扁平 `locales/` 目录布局；部署启用 `proprietary_codecs=true` + `ffmpeg_branding="Chrome"` 的 CEF 150.0.26（官方 SHA-256 校验通过）并保留 `BuildCefWithH264.ps1` 自主源码构建脚本与 `SetupCefRuntime.ps1 -CodecProfile H264|OpenSource` 切换能力。
+  2. **自定义流式本地媒体协议 `awvlocal://`**（[HostLocalScheme.h](../Source/AcceleratedWebViewHost/HostLocalScheme.h) / [HostLocalScheme.cpp](../Source/AcceleratedWebViewHost/HostLocalScheme.cpp)）：
+     - 完整支持 `awvlocal://local/D:/Videos/bg.mp4` 与沙盒相对路径 `awvlocal://project/Content/Movies/bg.mp4`（防 `..` 越界），使用 Win32 `CreateFileW` + `SetFilePointerEx` + `ReadFile` 逐块响应 HTTP `206 Partial Content` / `416` / `200` / `204`，零整文件读内存；
+     - **关键踩坑实证**：注册 `awvlocal` 协议时**严禁设置 `CEF_SCHEME_OPTION_LOCAL`**（`cef_types.h:3307` 明确规定 `CEF_SCHEME_OPTION_LOCAL` 会按 `file://` 同源策略拦截所有来自 `http://` / `https://` / `data:` 页面的访问，表现为 `fetch()` 报 `Failed to fetch`、`<video>` 报 `MEDIA_ERR_SRC_NOT_SUPPORTED (4)`）！移除该位、保留 `STANDARD | SECURE | CORS_ENABLED | FETCH_ENABLED` 后即刻跨域 206 畅通无阻。
+  3. **UE 蓝图便利节点与本地服务升级**：新增 `UAcceleratedWebView::MakeLocalMediaURL` 蓝图纯节点与 `UAcceleratedWebViewSettings::bEnableLocalMediaScheme` 开关，并升级 `WebFrontend/DigitalTwinDashboard/server.py` 支持 HTTP 206 Range。
+  4. **双 RHI 端到端真 H.264 实测全绿**：新增 `AcceleratedWebView.Media.LocalH264VideoAndRangeStream`（原生调用 Windows Media Foundation 实时生成真实 320×180 H.264 `.mp4`），在 **DX12 (`-d3ddebug`)** 与 **Vulkan (`-vulkan`)** 下均实测验证 `CanPlayH264='probably'`、`Range='206|bytes 0-255/...'`、`Playing='320x180|4|...'` 且视频画面渲染到 GPU 共享纹理中央不透明、四角保持透明穿透（6/6 PASS）。
+
+---
+
 ## 6. 后续开发防复发红线清单（Checklist）
 
 1. **导入外部原生 GPU 资源**：D3D12/D3D11 必须传 `ETextureCreateFlags::Shared`；跨线程/跨 API 资源销毁前，必须在 **RenderThread**（而非 `EnqueueLambda` 内）执行 `FlushRHIThreadFlushResources` → `BlockUntilGPUIdle` → `FlushRHIThreadFlushResources`。

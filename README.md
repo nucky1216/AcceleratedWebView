@@ -6,7 +6,11 @@
 
 ## 核心特性
 
-- **零拷贝 GPU 共享纹理（4K 60+ FPS）**：独立宿主进程运行 **CEF 128**（`OnAcceleratedPaint`），显存内整帧 `CopyResource` 至 D3D12 双缓冲共享纹理（4K `3840×2160` 实测拷贝 ~0.44 ms），UE 侧零 CPU 读回、零等待。
+- **零拷贝 GPU 共享纹理（4K 60+ FPS）**：独立宿主进程运行 **CEF 150 (`proprietary_codecs=true` H.264/AAC 默认支持)** 或 **CEF 128**（`OnAcceleratedPaint`），显存内整帧 `CopyResource` 至 D3D12 双缓冲共享纹理（4K `3840×2160` 实测拷贝 ~0.36 ms），UE 侧零 CPU 读回、零等待。
+- **原生本地 H.264 背景视频流式播放（`awvlocal://` + HTTP 206 Range）**：
+  - 默认支持部署开启 `proprietary_codecs=true` + `ffmpeg_branding="Chrome"` 的 CEF 运行时（实测 `canPlayType('video/mp4; codecs="avc1.42E01E"') === "probably"`）；
+  - 内置 `awvlocal://` 自定义安全流式协议（完整支持 HTTP `206 Partial Content` Byte-Range、零整文件读内存、支持 `awvlocal://local/D:/Videos/bg.mp4` 与项目沙盒 `awvlocal://project/Content/Movies/bg.mp4`），跨越 `http://` / `https://` / `about:blank` 直接播放与无缝循环本地 4K H.264 `.mp4` 背景视频；
+  - 提供蓝图纯节点 **`MakeLocalMediaURL`（本地路径转视频 URL）**，支持中文路径自动 UTF-8 编码。
 - **独立进程隔离（零修改 UE 5.3 源码）**：通过 `AcceleratedWebViewHost.exe` + `/DELAYLOAD:libcef.dll` 完全隔离 UE 5.3 内置 CEF 90，自带独立 `CefRunMessageLoop()` 与父进程 Watchdog 自动回收。
 - **三大 Windows RHI 原生导入**：
   - **D3D12**：`ID3D12Device::OpenSharedHandle` + `ETextureCreateFlags::Shared`（已通过 `-d3ddebug` 零报错验证）
@@ -31,9 +35,12 @@ AcceleratedWebView/
 ├── Content/TestPages/overlay_demo.html            # 4K 透明穿透与双向 JS 通信测试页
 ├── Docs/
 │   ├── 高性能共享纹理WebView插件设计方案.md          # 架构与跨进程共享纹理设计方案
-│   └── 高性能共享纹理WebView插件问题排查与工程复盘.md # 9 类实机排错与防复发规范
+│   ├── 高性能共享纹理WebView插件问题排查与工程复盘.md # 13 类实机排错与防复发规范
+│   ├── SlateIME与低延迟Tooltip修复执行方案.md        # Slate IME 与 Tooltip 低延迟执行指南
+│   └── 多显示器副屏与窗口化无法点击排查与修复指南.md  # 副屏/窗口化点击失效排查与修复指南
 ├── Scripts/
-│   └── SetupCefRuntime.ps1                        # 一键下载/校验 Win64 预编译依赖 (CEF128Runtime + Host.exe)
+│   ├── SetupCefRuntime.ps1                        # 一键配置 Win64 运行时（默认 H.264 CEF 150，可选 OpenSource CEF 128）
+│   └── BuildCefWithH264.ps1                       # 从官方源码自主编译带 H.264/AAC 的 CEF 动态库一键脚本
 └── Source/
     ├── AcceleratedWebViewCommon/                  # 跨进程 IPC / 共享内存 POD 协议
     ├── AcceleratedWebViewRHI/                     # D3D12 / D3D11 / Vulkan 共享纹理导入与 UTexture
@@ -85,20 +92,31 @@ Win64 运行时所需的两项预编译二进制均通过 **GitHub Release (`v1.
 
 #### 获取与配置方式
 
-- **方式 A：一键脚本自动配置（推荐，拉库后直接跑一次）**
+- **方式 A：一键脚本自动配置（默认 H.264 原生播放版，推荐，拉库后直接跑一次）**
   ```powershell
-  # 1) 默认全自动：一次性配齐 CEF128Runtime（优先本地 UE 5.8 复制，无则下载 Release）+ AcceleratedWebViewHost.exe（自动下载 Release 并校验 SHA-256）
+  # 1) 默认 H264 档案（推荐）：自动下载官方 SHA-256 校验的 CEF 150 (proprietary_codecs=true) Windows64 套件，
+  #    部署到 Binaries/Win64/CEF128Runtime/ 并自动用 BuildHost.ps1 编译 ABI 匹配的 AcceleratedWebViewHost.exe
   powershell -NoProfile -ExecutionPolicy Bypass -File "Plugins/AcceleratedWebView/Scripts/SetupCefRuntime.ps1"
 
-  # 2) 强制全部走 GitHub Release 下载（跳过本机 UE 5.8 探测）
-  powershell -NoProfile -ExecutionPolicy Bypass -File "Plugins/AcceleratedWebView/Scripts/SetupCefRuntime.ps1" -PreferDownload
+  # 2) 切换为开源无专利编解码器档案（UE 5.8 CEF 128，仅 VP8/VP9/AV1）
+  powershell -NoProfile -ExecutionPolicy Bypass -File "Plugins/AcceleratedWebView/Scripts/SetupCefRuntime.ps1" -CodecProfile OpenSource -Force
 
-  # 3) 从纯源码现场编译 Host.exe（需要本机已装 MSVC + CEF 128 C++ SDK）
-  powershell -NoProfile -ExecutionPolicy Bypass -File "Plugins/AcceleratedWebView/Scripts/SetupCefRuntime.ps1" -BuildHostFromSource
+  # 3) 从本地压缩包离线安装 H.264 CEF SDK
+  powershell -NoProfile -ExecutionPolicy Bypass -File "Plugins/AcceleratedWebView/Scripts/SetupCefRuntime.ps1" -FromCefSdkArchive "D:\cef_binary_150.0.26+g3457369+chromium-150.0.7871.323_windows64_minimal.tar.bz2" -Force
 
-  # 4) 从本地压缩包离线安装（自动校验 SHA-256）
-  powershell -NoProfile -ExecutionPolicy Bypass -File "Plugins/AcceleratedWebView/Scripts/SetupCefRuntime.ps1" -FromZip "D:\CEF128Runtime-128.4.13-win64.zip" -FromHostZip "D:\AcceleratedWebViewHost-win64.zip"
+  # 4) 如需内网/完全自主从 Chromium 官方源码编译带 H.264 的 CEF 动态库（约需 150GB 盘 / 32GB 内存 / 2-6h）
+  powershell -NoProfile -ExecutionPolicy Bypass -File "Plugins/AcceleratedWebView/Scripts/BuildCefWithH264.ps1" -WorkDir "H:\cef_build" -Branch "6613" -DeployToPlugin
   ```
+- **在前端网页中播放本地 H.264 背景视频示例**：
+  ```html
+  <!-- 方式 1：读取本地任意磁盘绝对路径（通过 UE 蓝图 MakeLocalMediaURL 转换，支持中文路径与 HTTP 206 无缝循环） -->
+  <video src="awvlocal://local/D:/Videos/city_bg_4k.mp4" autoplay loop muted playsinline
+         style="position:fixed;inset:0;width:100vw;height:100vh;object-fit:cover;pointer-events:none;"></video>
+
+  <!-- 方式 2：读取 UE 项目相对路径（沙盒限定在 ProjectDir 内） -->
+  <video src="awvlocal://project/Content/Movies/city_bg_4k.mp4" autoplay loop muted playsinline></video>
+  ```
+  > *合规提示：H.264 / AAC 属于专利编解码器（MPEG LA / Via LA 专利池），商业对外发行产品前请自行评估专利授权合规要求；如需零专利风险，可改用 `-CodecProfile OpenSource` 并将背景视频离线转码为 WebM (VP9 / AV1)。*
 - **方式 B：从官方 Spotify CEF Builds 获取对应版本**
   - 如需自行获取官方原包，可从 [CEF Automated Builds](https://cef-builds.spotifycdn.com/index.html) 下载 Windows 64-bit **`128.4.13+ge76af7e+chromium-128.0.6613.138`** 的 Standard/Minimal Distribution，将其 `Release/` 与 `Resources/` 下全部文件合并放入 `Plugins/AcceleratedWebView/Binaries/Win64/CEF128Runtime/`。
 - **方式 C：私有团队改用 Git LFS 随仓库拉取（可选）**
@@ -197,3 +215,4 @@ git submodule add -b main git@github.com:nucky1216/AcceleratedWebView.git Plugin
 - [技术设计方案](Docs/高性能共享纹理WebView插件设计方案.md)
 - [问题排查与工程复盘](Docs/高性能共享纹理WebView插件问题排查与工程复盘.md)
 - [Slate IME 与低延迟悬停/Tooltip 修复执行方案（跨环境 Agent 指南）](Docs/SlateIME与低延迟Tooltip修复执行方案.md)
+- [多显示器（副屏）与窗口化无法点击排查与修复指南](Docs/多显示器副屏与窗口化无法点击排查与修复指南.md)

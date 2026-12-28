@@ -1,6 +1,7 @@
 // CEF 128 App & Browser Client implementation for AcceleratedWebViewHost.exe.
 
 #include "HostCefClient.h"
+#include "HostLocalScheme.h"
 
 #include "include/cef_parser.h"
 #include "include/cef_task.h"
@@ -683,6 +684,9 @@ void FAwvCefClient::OnBeforeClose(CefRefPtr<CefBrowser> /*InBrowser*/)
 bool FAwvCefClient::OnBeforePopup(
 	CefRefPtr<CefBrowser> InBrowser,
 	CefRefPtr<CefFrame> /*Frame*/,
+#if CEF_VERSION_MAJOR >= 131
+	int /*PopupId*/,
+#endif
 	const CefString& TargetUrl,
 	const CefString& /*TargetFrameName*/,
 	CefLifeSpanHandler::WindowOpenDisposition /*TargetDisposition*/,
@@ -825,6 +829,11 @@ FAwvCefApp::FAwvCefApp(uint64_t InAdapterLuid, bool InbEnableGpuAcceleration)
 	: AdapterLuid(InAdapterLuid)
 	, bEnableGpuAcceleration(InbEnableGpuAcceleration)
 {
+}
+
+void FAwvCefApp::OnRegisterCustomSchemes(CefRawPtr<CefSchemeRegistrar> Registrar)
+{
+	RegisterAwvLocalCustomScheme(Registrar);
 }
 
 void FAwvCefApp::OnBeforeCommandLineProcessing(const CefString& /*ProcessType*/, CefRefPtr<CefCommandLine> CommandLine)
