@@ -406,6 +406,57 @@ void FAcceleratedWebViewSession::SendFocusChange(bool bFocused)
 	}
 }
 
+void FAcceleratedWebViewSession::SendImeSetComposition(const FString& Text, uint32 SelectionFrom, uint32 SelectionTo)
+{
+	if (bClosed) return;
+	if (TSharedPtr<FAcceleratedWebViewHostManager> Mgr = HostManagerWeak.Pin())
+	{
+		FTCHARToUTF8 Utf8(*Text);
+		const uint32 TextLen = static_cast<uint32>(Utf8.Length());
+		TArray<uint8> Buf;
+		Buf.SetNumUninitialized(sizeof(AWVProtocol::FImeSetCompositionPayloadHeader) + TextLen);
+		auto* H = reinterpret_cast<AWVProtocol::FImeSetCompositionPayloadHeader*>(Buf.GetData());
+		H->TextByteLength = TextLen;
+		H->SelectionFrom = SelectionFrom;
+		H->SelectionTo = SelectionTo;
+		H->Reserved = 0;
+		if (TextLen > 0)
+		{
+			FMemory::Memcpy(Buf.GetData() + sizeof(*H), Utf8.Get(), TextLen);
+		}
+		Mgr->SendPacket(AWVProtocol::EPipeMessageType::ImeSetComposition, ViewId, Buf.GetData(), static_cast<uint32>(Buf.Num()));
+	}
+}
+
+void FAcceleratedWebViewSession::SendImeCommitText(const FString& Text)
+{
+	if (bClosed) return;
+	if (TSharedPtr<FAcceleratedWebViewHostManager> Mgr = HostManagerWeak.Pin())
+	{
+		FTCHARToUTF8 Utf8(*Text);
+		const uint32 TextLen = static_cast<uint32>(Utf8.Length());
+		TArray<uint8> Buf;
+		Buf.SetNumUninitialized(sizeof(AWVProtocol::FImeCommitTextPayloadHeader) + TextLen);
+		auto* H = reinterpret_cast<AWVProtocol::FImeCommitTextPayloadHeader*>(Buf.GetData());
+		H->TextByteLength = TextLen;
+		H->Reserved = 0;
+		if (TextLen > 0)
+		{
+			FMemory::Memcpy(Buf.GetData() + sizeof(*H), Utf8.Get(), TextLen);
+		}
+		Mgr->SendPacket(AWVProtocol::EPipeMessageType::ImeCommitText, ViewId, Buf.GetData(), static_cast<uint32>(Buf.Num()));
+	}
+}
+
+void FAcceleratedWebViewSession::SendImeCancelComposition()
+{
+	if (bClosed) return;
+	if (TSharedPtr<FAcceleratedWebViewHostManager> Mgr = HostManagerWeak.Pin())
+	{
+		Mgr->SendPacket(AWVProtocol::EPipeMessageType::ImeCancelComposition, ViewId, nullptr, 0);
+	}
+}
+
 bool FAcceleratedWebViewSession::CombineAlphaAndCssHitTest(
 	EWebViewHitTestMode Mode,
 	bool bHasAlphaMask,
@@ -1313,6 +1364,51 @@ void FAcceleratedWebViewHostManager::HandleIncomingPacket_GameThread(FIncomingPa
 				FString JsonStr = FString(FUTF8ToTCHAR(JsonPtr, static_cast<int32>(H->JsonByteLength)));
 				Session->OnJsMessage.ExecuteIfBound(EventStr, JsonStr);
 			}
+		}
+		break;
+
+	case EPipeMessageType::ImeFocusChanged:
+		if (Packet.Payload.Num() >= static_cast<int32>(sizeof(AWVProtocol::FImeFocusChangedPayload)))
+		{
+			const auto* P = reinterpret_cast<const AWVProtocol::FImeFocusChangedPayload*>(Packet.Payload.GetData());
+			const FIntRect Bounds(
+				P->ElementBounds.X,
+				P->ElementBounds.Y,
+				P->ElementBounds.X + FMath::Max(0, P->ElementBounds.Width),
+				P->ElementBounds.Y + FMath::Max(0, P->ElementBounds.Height));
+			Session->OnImeFocusChanged.ExecuteIfBound(P->bIsEditable != 0, Bounds);
+		}
+		break;
+
+	case EPipeMessageType::ImeCompositionRangeChanged:
+		if (Packet.Payload.Num() >= static_cast<int32>(sizeof(AWVProtocol::FImeCompositionRangeChangedHeader)))
+		{
+			const auto* H = reinterpret_cast<const AWVProtocol::FImeCompositionRangeChangedHeader*>(Packet.Payload.GetData());
+			const uint32 SafeCount = FMath::Min<uint32>(H->RectCount, 256u);
+			const int32 NeedBytes = static_cast<int32>(sizeof(*H) + SafeCount * sizeof(AWVProtocol::FImeRect));
+			if (Packet.Payload.Num() >= NeedBytes)
+			{
+				TArray<FIntRect> Rects;
+				Rects.Reserve(static_cast<int32>(SafeCount));
+				const auto* InRects = reinterpret_cast<const AWVProtocol::FImeRect*>(Packet.Payload.GetData() + sizeof(*H));
+				for (uint32 i = 0; i < SafeCount; ++i)
+				{
+					Rects.Emplace(
+						InRects[i].X,
+						InRects[i].Y,
+						InRects[i].X + FMath::Max(0, InRects[i].Width),
+						InRects[i].Y + FMath::Max(0, InRects[i].Height));
+				}
+				Session->OnImeCompositionRangeChanged.ExecuteIfBound(H->SelectionFrom, H->SelectionTo, Rects);
+			}
+		}
+		break;
+
+	case EPipeMessageType::ImeTextSelectionChanged:
+		if (Packet.Payload.Num() >= static_cast<int32>(sizeof(AWVProtocol::FImeTextSelectionChangedPayload)))
+		{
+			const auto* P = reinterpret_cast<const AWVProtocol::FImeTextSelectionChangedPayload*>(Packet.Payload.GetData());
+			Session->OnImeTextSelectionChanged.ExecuteIfBound(P->SelectionFrom, P->SelectionTo);
 		}
 		break;
 

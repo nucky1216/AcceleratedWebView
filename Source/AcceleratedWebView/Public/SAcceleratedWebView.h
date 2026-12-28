@@ -10,6 +10,7 @@
 class FAcceleratedWebViewSession;
 class UAcceleratedWebViewTexture;
 class FAwvInputPreProcessor;
+class FAcceleratedWebViewImeHandler;
 
 DECLARE_DELEGATE_OneParam(FAwvOnHitTestStateChanged, bool /*bIsPointerOverUi*/);
 
@@ -103,11 +104,15 @@ private:
 	bool HandlePreProcessMouseUp(const FPointerEvent& MouseEvent);
 	bool HandlePreProcessMouseWheel(const FPointerEvent& WheelEvent);
 
+	void BindSessionImeDelegates();
+	void UnbindSessionImeDelegates();
+
 	friend class FAwvInputPreProcessor;
 
 private:
 	TSharedPtr<FAcceleratedWebViewSession> Session;
 	TSharedPtr<FAwvInputPreProcessor> InputPreProcessor;
+	TSharedPtr<FAcceleratedWebViewImeHandler> ImeHandler;
 	TWeakObjectPtr<UAcceleratedWebViewTexture> TextureWeak;
 	FSlateBrush WebBrush;
 	mutable FGeometry CachedPaintGeometry;

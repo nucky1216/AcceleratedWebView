@@ -10,6 +10,7 @@
 #include "include/cef_client.h"
 #include "include/cef_context_menu_handler.h"
 #include "include/cef_display_handler.h"
+#include "include/cef_dom.h"
 #include "include/cef_life_span_handler.h"
 #include "include/cef_load_handler.h"
 #include "include/cef_render_handler.h"
@@ -89,6 +90,14 @@ public:
 		PaintElementType Type,
 		const RectList& DirtyRects,
 		const CefAcceleratedPaintInfo& Info) override;
+	virtual void OnImeCompositionRangeChanged(
+		CefRefPtr<CefBrowser> InBrowser,
+		const CefRange& SelectedRange,
+		const RectList& CharacterBounds) override;
+	virtual void OnTextSelectionChanged(
+		CefRefPtr<CefBrowser> InBrowser,
+		const CefString& SelectedText,
+		const CefRange& SelectedRange) override;
 
 	// CefLifeSpanHandler
 	virtual void OnAfterCreated(CefRefPtr<CefBrowser> InBrowser) override;
@@ -160,6 +169,7 @@ public:
 
 	virtual void OnBeforeCommandLineProcessing(const CefString& ProcessType, CefRefPtr<CefCommandLine> CommandLine) override;
 	virtual void OnContextCreated(CefRefPtr<CefBrowser> Browser, CefRefPtr<CefFrame> Frame, CefRefPtr<CefV8Context> Context) override;
+	virtual void OnFocusedNodeChanged(CefRefPtr<CefBrowser> Browser, CefRefPtr<CefFrame> Frame, CefRefPtr<CefDOMNode> Node) override;
 
 private:
 	uint64_t AdapterLuid = 0;

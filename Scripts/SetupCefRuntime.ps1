@@ -37,7 +37,7 @@ $DefaultRuntimeUrl    = "https://github.com/nucky1216/AcceleratedWebView/release
 $ExpectedRuntimeSha   = "EE69CF0468479EA78DC603FFD137DAF68CB6D06635738330760959314697ECCF"
 
 $DefaultHostUrl       = "https://github.com/nucky1216/AcceleratedWebView/releases/download/v1.0.0/AcceleratedWebViewHost-win64.zip"
-$ExpectedHostSha      = "B798192510541675881D80C98CE602E304CD1089EE3BB15732AA53BD5AE83631"
+$ExpectedHostSha      = "82AD5FBE9D48C7C8E19657DFE7557956303CD50AFEB574ED32093EC0DB47EDD5"
 
 $PluginRoot    = Split-Path -Parent $PSScriptRoot
 $RuntimeDir    = Join-Path $PluginRoot "Binaries\Win64\CEF128Runtime"

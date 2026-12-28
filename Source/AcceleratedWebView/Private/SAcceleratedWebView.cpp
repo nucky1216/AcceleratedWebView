@@ -2,6 +2,7 @@
 
 #include "SAcceleratedWebView.h"
 #include "AcceleratedWebViewHostClient.h"
+#include "AcceleratedWebViewImeHandler.h"
 #include "AcceleratedWebViewSubsystem.h"
 #include "AcceleratedWebViewTexture.h"
 
@@ -121,11 +122,22 @@ void SAcceleratedWebView::Construct(const FArguments& InArgs)
 	{
 		InputPreProcessor = MakeShared<FAwvInputPreProcessor>(SharedThis(this));
 		FSlateApplication::Get().RegisterInputPreProcessor(InputPreProcessor, 0);
+
+		ImeHandler = MakeShared<FAcceleratedWebViewImeHandler>(SharedThis(this));
+		ImeHandler->SetSession(Session);
+		ImeHandler->BindInputMethodSystem(FSlateApplication::Get().GetTextInputMethodSystem());
+		BindSessionImeDelegates();
 	}
 }
 
 SAcceleratedWebView::~SAcceleratedWebView()
 {
+	UnbindSessionImeDelegates();
+	if (ImeHandler.IsValid())
+	{
+		ImeHandler->UnbindInputMethodSystem();
+		ImeHandler.Reset();
+	}
 	if (InputPreProcessor.IsValid() && FSlateApplication::IsInitialized())
 	{
 		FSlateApplication::Get().UnregisterInputPreProcessor(InputPreProcessor);
@@ -134,10 +146,56 @@ SAcceleratedWebView::~SAcceleratedWebView()
 	Session.Reset();
 }
 
+void SAcceleratedWebView::BindSessionImeDelegates()
+{
+	if (!Session.IsValid() || !ImeHandler.IsValid())
+	{
+		return;
+	}
+	TWeakPtr<FAcceleratedWebViewImeHandler> ImeWeak = ImeHandler;
+	Session->OnImeFocusChanged.BindLambda([ImeWeak](bool bIsEditable, const FIntRect& ElementBounds)
+	{
+		if (TSharedPtr<FAcceleratedWebViewImeHandler> Ime = ImeWeak.Pin())
+		{
+			Ime->HandleImeFocusChanged(bIsEditable, ElementBounds);
+		}
+	});
+	Session->OnImeCompositionRangeChanged.BindLambda([ImeWeak](uint32 SelectionFrom, uint32 SelectionTo, const TArray<FIntRect>& CharacterBounds)
+	{
+		if (TSharedPtr<FAcceleratedWebViewImeHandler> Ime = ImeWeak.Pin())
+		{
+			Ime->HandleImeCompositionRangeChanged(SelectionFrom, SelectionTo, CharacterBounds);
+		}
+	});
+	Session->OnImeTextSelectionChanged.BindLambda([ImeWeak](uint32 SelectionFrom, uint32 SelectionTo)
+	{
+		if (TSharedPtr<FAcceleratedWebViewImeHandler> Ime = ImeWeak.Pin())
+		{
+			Ime->HandleImeTextSelectionChanged(SelectionFrom, SelectionTo);
+		}
+	});
+}
+
+void SAcceleratedWebView::UnbindSessionImeDelegates()
+{
+	if (Session.IsValid())
+	{
+		Session->OnImeFocusChanged.Unbind();
+		Session->OnImeCompositionRangeChanged.Unbind();
+		Session->OnImeTextSelectionChanged.Unbind();
+	}
+}
+
 void SAcceleratedWebView::SetSession(TSharedPtr<FAcceleratedWebViewSession> InSession)
 {
+	UnbindSessionImeDelegates();
 	Session = MoveTemp(InSession);
 	LastSentPhysicalSize = FIntPoint::ZeroValue;
+	if (ImeHandler.IsValid())
+	{
+		ImeHandler->SetSession(Session);
+		BindSessionImeDelegates();
+	}
 }
 
 void SAcceleratedWebView::SetTexture(UAcceleratedWebViewTexture* InTexture)
@@ -258,6 +316,10 @@ int32 SAcceleratedWebView::OnPaint(
 		CachedOwnerWindow = StaticCastSharedRef<SWindow>(PaintWin->AsShared());
 	}
 	bHasCachedPaintGeometry = true;
+	if (ImeHandler.IsValid())
+	{
+		ImeHandler->UpdateCachedGeometry(AllottedGeometry);
+	}
 
 	if (bDesignTimePreview)
 	{
@@ -610,12 +672,20 @@ FReply SAcceleratedWebView::OnFocusReceived(const FGeometry& /*MyGeometry*/, con
 	{
 		Session->SendFocusChange(true);
 	}
+	if (ImeHandler.IsValid())
+	{
+		ImeHandler->SetFocus(true);
+	}
 	return FReply::Handled();
 }
 
 void SAcceleratedWebView::OnFocusLost(const FFocusEvent& /*InFocusEvent*/)
 {
 	bHasKeyboardFocus = false;
+	if (ImeHandler.IsValid())
+	{
+		ImeHandler->SetFocus(false);
+	}
 	if (Session.IsValid())
 	{
 		Session->SendFocusChange(false);
@@ -819,6 +889,13 @@ FReply SAcceleratedWebView::OnKeyDown(const FGeometry& /*MyGeometry*/, const FKe
 		return FReply::Handled();
 	}
 
+	// Do not forward Windows VK_PROCESSKEY (0xE5) while OS IME is intercepting keystrokes
+	constexpr uint32 kVkProcessKey = 0xE5;
+	if (InKeyEvent.GetKeyCode() == kVkProcessKey)
+	{
+		return FReply::Handled();
+	}
+
 	uint32 Mods = BuildCefInputModifiers(InKeyEvent);
 	if (InKeyEvent.IsRepeat())
 	{
@@ -856,6 +933,13 @@ FReply SAcceleratedWebView::OnKeyChar(const FGeometry& /*MyGeometry*/, const FCh
 	if (!Session.IsValid() || !bEnableKeyboardInput || !bHasKeyboardFocus)
 	{
 		return FReply::Unhandled();
+	}
+
+	// While Slate IME is actively composing CJK text, ITextInputMethodContext drives ImeSetComposition / ImeCommitText;
+	// suppress duplicate KeyEvent_Char forwarding to prevent double characters.
+	if (ImeHandler.IsValid() && ImeHandler->IsComposing())
+	{
+		return FReply::Handled();
 	}
 
 	const uint32 Ch = static_cast<uint32>(InCharacterEvent.GetCharacter());

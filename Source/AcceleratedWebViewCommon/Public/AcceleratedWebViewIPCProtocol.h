@@ -72,6 +72,9 @@ namespace AWVProtocol
 		SetZoomFactor = 21,
 		SetAudioMuted = 22,
 		SetContextMenuEnabled = 23,
+		ImeSetComposition = 24,
+		ImeCommitText = 25,
+		ImeCancelComposition = 26,
 
 		// Host -> UE
 		HostReady = 100,
@@ -81,7 +84,10 @@ namespace AWVProtocol
 		LoadStateChanged = 104,
 		ConsoleMessage = 105,
 		JsMessage = 106,
-		HostLog = 107
+		HostLog = 107,
+		ImeFocusChanged = 108,
+		ImeCompositionRangeChanged = 109,
+		ImeTextSelectionChanged = 110
 	};
 
 	enum EKeyEventKind : uint32_t
@@ -232,6 +238,51 @@ namespace AWVProtocol
 		uint32_t SourceByteLength;
 		uint32_t MessageByteLength;
 		// Followed by UTF-8 Source + UTF-8 Message
+	};
+
+	struct FImeRect
+	{
+		int32_t X;
+		int32_t Y;
+		int32_t Width;
+		int32_t Height;
+	};
+
+	struct FImeSetCompositionPayloadHeader
+	{
+		uint32_t TextByteLength;
+		uint32_t SelectionFrom;
+		uint32_t SelectionTo;
+		uint32_t Reserved;
+		// Followed by UTF-8 composition text
+	};
+
+	struct FImeCommitTextPayloadHeader
+	{
+		uint32_t TextByteLength;
+		uint32_t Reserved;
+		// Followed by UTF-8 committed text
+	};
+
+	struct FImeFocusChangedPayload
+	{
+		uint32_t bIsEditable;
+		FImeRect ElementBounds; // CSS/DIP coordinates of focused editable element for immediate candidate window placement
+	};
+
+	struct FImeCompositionRangeChangedHeader
+	{
+		uint32_t SelectionFrom;
+		uint32_t SelectionTo;
+		uint32_t RectCount;
+		uint32_t Reserved;
+		// Followed by RectCount * FImeRect
+	};
+
+	struct FImeTextSelectionChangedPayload
+	{
+		uint32_t SelectionFrom;
+		uint32_t SelectionTo;
 	};
 
 	struct FSharedViewHeader

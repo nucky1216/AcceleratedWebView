@@ -5,6 +5,7 @@
 
 #include "AcceleratedWebViewIPCProtocol.h"
 #include "AcceleratedWebViewHostClient.h"
+#include "AcceleratedWebViewImeHandler.h"
 #include "AcceleratedWebViewRHIBridge.h"
 #include "AcceleratedWebViewSubsystem.h"
 #include "AcceleratedWebViewTexture.h"
@@ -13,6 +14,7 @@
 #include "Engine/Engine.h"
 #include "RenderingThread.h"
 #include "HAL/PlatformProcess.h"
+#include "Widgets/Layout/SBox.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
@@ -359,6 +361,183 @@ bool FAwvLocalDashboardLiveUrlTest::RunTest(const FString& /*Parameters*/)
 	const FAcceleratedWebViewStats PostResizeStats = Session->GetRuntimeStats(false);
 	TestTrue(TEXT("After 4K & multi-resize stress test, GPU shared texture must remain active"), PostResizeStats.bGpuSharedTextureActive);
 	TestEqual(TEXT("Final resolution matches last resize (1280x720)"), PostResizeStats.TextureResolution, FIntPoint(1280, 720));
+
+	Session->Close();
+	Session.Reset();
+	FlushRenderingCommands();
+	TestTex->RemoveFromRoot();
+	Subsystem->ShutdownHostProcess();
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FAwvSlateImeEndToEndTest,
+	"AcceleratedWebView.IME.SlateImeCompositionAndChineseCommit",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::ProductFilter)
+
+bool FAwvSlateImeEndToEndTest::RunTest(const FString& /*Parameters*/)
+{
+	// 1. Unit-test FAcceleratedWebViewTextInputMethodContext bounds fallback & composition state machine
+	TSharedRef<SWidget> DummyWidget = SNew(SBox);
+	TSharedRef<FAcceleratedWebViewImeHandler> ImeHandler = MakeShared<FAcceleratedWebViewImeHandler>(DummyWidget);
+
+	// Simulate 1920x1080 widget at desktop offset (100, 50) with 1.5x DPI scale
+	const FGeometry MockGeometry = FGeometry::MakeRoot(FVector2D(1920.0f, 1080.0f), FSlateLayoutTransform(1.5f, FVector2D(100.0f, 50.0f)));
+	ImeHandler->UpdateCachedGeometry(MockGeometry);
+	TSharedPtr<FAcceleratedWebViewTextInputMethodContext> Ctx = ImeHandler->GetOrCreateContextForTest();
+	if (!TestTrue(TEXT("IME context must be created"), Ctx.IsValid()))
+	{
+		return false;
+	}
+
+	// Verify initial candidate placement uses focused DOM element bounds (never jumps to (0,0))
+	Ctx->UpdateFocusedElementBounds(FIntRect(200, 300, 500, 340));
+	FVector2D Pos = FVector2D::ZeroVector;
+	FVector2D Size = FVector2D::ZeroVector;
+	const bool bClippedFallback = Ctx->GetTextBounds(0, 0, Pos, Size);
+	TestFalse(TEXT("Focused element bounds fallback should not report clipped"), bClippedFallback);
+	TestTrue(TEXT("Fallback X maps CSS 200*1.5 + 100 = 400"), FMath::IsNearlyEqual(Pos.X, 400.0, 1.0));
+	TestTrue(TEXT("Fallback Y maps CSS 300*1.5 + 50 = 500"), FMath::IsNearlyEqual(Pos.Y, 500.0, 1.0));
+	TestTrue(TEXT("Fallback Height maps CSS 40*1.5 = 60"), FMath::IsNearlyEqual(Size.Y, 60.0, 1.0));
+
+	if (!FApp::CanEverRender() || !GDynamicRHI || GDynamicRHI->GetInterfaceType() == ERHIInterfaceType::Null)
+	{
+		AddInfo(TEXT("Skipping live CEF 128 IME round-trip test in headless NullRHI mode."));
+		return true;
+	}
+
+	// 2. Live CEF 128 Host IME round-trip: focus <input>, verify OnImeFocusChanged, compose & commit CJK text!
+	UAcceleratedWebViewSubsystem* Subsystem = GEngine ? GEngine->GetEngineSubsystem<UAcceleratedWebViewSubsystem>() : nullptr;
+	if (!TestNotNull(TEXT("UAcceleratedWebViewSubsystem must exist"), Subsystem))
+	{
+		return false;
+	}
+
+	UAcceleratedWebViewTexture* TestTex = NewObject<UAcceleratedWebViewTexture>(GetTransientPackage(), NAME_None, RF_Transient);
+	TestTex->AddToRoot();
+	TestTex->UpdateResource();
+	FlushRenderingCommands();
+
+	const FString ImeTestHtml = TEXT(
+		"<!DOCTYPE html><html><body style='margin:0;width:100vw;height:100vh;background:transparent;'>"
+		"<input id='imeBox' type='text' style='position:fixed;left:120px;top:160px;width:320px;height:40px;font-size:20px;' />"
+		"<script>"
+		"const box = document.getElementById('imeBox');"
+		"box.addEventListener('input', () => { if(window.ue5) window.ue5('ImeInput', box.value); });"
+		"box.addEventListener('compositionend', () => { if(window.ue5) window.ue5('ImeEnd', box.value); });"
+		"window.addEventListener('load', () => { box.focus(); if(window.ue5) window.ue5('ImePageReady', '1'); });"
+		"</script></body></html>");
+
+	FAcceleratedWebViewCreateOptions Opts;
+	Opts.Width = 800;
+	Opts.Height = 600;
+	Opts.DeviceScaleFactor = 1.0f;
+	Opts.TargetFrameRate = 60;
+	Opts.bTransparentBackground = true;
+	Opts.bUseGpuSharedTexture = true;
+	Opts.InitialHtml = ImeTestHtml;
+
+	TSharedPtr<FAcceleratedWebViewSession> Session = Subsystem->CreateWebViewSession(Opts, TestTex);
+	if (!TestTrue(TEXT("IME test session created"), Session.IsValid()))
+	{
+		TestTex->RemoveFromRoot();
+		return false;
+	}
+
+	ImeHandler->SetSession(Session);
+	ImeHandler->SetFocus(true);
+
+	bool bPageReady = false;
+	bool bGotEditableFocus = false;
+	FIntRect ReportedBounds(0, 0, 0, 0);
+	FString LastCommittedValue;
+
+	Session->OnImeFocusChanged.BindLambda([&](bool bIsEditable, const FIntRect& Bounds)
+	{
+		ImeHandler->HandleImeFocusChanged(bIsEditable, Bounds);
+		if (bIsEditable)
+		{
+			bGotEditableFocus = true;
+			ReportedBounds = Bounds;
+		}
+	});
+	Session->OnImeCompositionRangeChanged.BindLambda([&](uint32 From, uint32 To, const TArray<FIntRect>& Rects)
+	{
+		ImeHandler->HandleImeCompositionRangeChanged(From, To, Rects);
+	});
+	Session->OnImeTextSelectionChanged.BindLambda([&](uint32 From, uint32 To)
+	{
+		ImeHandler->HandleImeTextSelectionChanged(From, To);
+	});
+	Session->OnJsMessage.BindLambda([&](const FString& EventName, const FString& JsonPayload)
+	{
+		if (EventName == TEXT("ImePageReady"))
+		{
+			bPageReady = true;
+		}
+		else if (EventName == TEXT("ImeInput") || EventName == TEXT("ImeEnd"))
+		{
+			LastCommittedValue = JsonPayload;
+		}
+	});
+
+	// Wait for page load + editable <input> focus notification
+	const double StartSec = FPlatformTime::Seconds();
+	bool bClickedInput = false;
+	while (FPlatformTime::Seconds() - StartSec < 8.0)
+	{
+		Subsystem->PumpMessagesNow();
+		Session->SyncLatestFrameToTexture();
+		FlushRenderingCommands();
+
+		if (bPageReady && !bClickedInput)
+		{
+			bClickedInput = true;
+			Session->SendFocusChange(true);
+			Session->SendMouseButton(200, 180, AWVProtocol::MouseBtn_Left, false, 1, 0);
+			Session->SendMouseButton(200, 180, AWVProtocol::MouseBtn_Left, true, 1, 0);
+		}
+		if (bGotEditableFocus)
+		{
+			break;
+		}
+		FPlatformProcess::Sleep(0.05f);
+	}
+
+	// Simulate Slate TSF/IME CJK composition ("nihao" -> "你好世界") and final commit
+	const FString ExpectedCjk = UTF8_TO_TCHAR("\xE4\xBD\xA0\xE5\xA5\xBD\xE4\xB8\x96\xE7\x95\x8C"); // "你好世界"
+	if (bGotEditableFocus)
+	{
+		Ctx->BeginComposition();
+		TestTrue(TEXT("Context must report IsComposing() == true during composition"), Ctx->IsComposing());
+		Ctx->SetTextInRange(0, 0, TEXT("nihao"));
+		Ctx->SetTextInRange(0, 5, ExpectedCjk);
+		Ctx->EndComposition();
+		TestFalse(TEXT("Context must report IsComposing() == false after EndComposition"), Ctx->IsComposing());
+
+		const double CommitWait = FPlatformTime::Seconds();
+		while (FPlatformTime::Seconds() - CommitWait < 3.0)
+		{
+			Subsystem->PumpMessagesNow();
+			if (LastCommittedValue == ExpectedCjk)
+			{
+				break;
+			}
+			FPlatformProcess::Sleep(0.03f);
+		}
+	}
+
+	AddInfo(FString::Printf(
+		TEXT("Live IME Test -> RHI=%s | EditableFocus=%d | Bounds=(%d,%d,%dx%d) | Committed='%s' | Match=%d"),
+		*FAcceleratedWebViewRHIBridge::GetActiveRHIName(),
+		bGotEditableFocus ? 1 : 0,
+		ReportedBounds.Min.X, ReportedBounds.Min.Y, ReportedBounds.Width(), ReportedBounds.Height(),
+		*LastCommittedValue,
+		(LastCommittedValue == ExpectedCjk) ? 1 : 0));
+
+	TestTrue(TEXT("Clicking/focusing HTML <input> must emit OnImeFocusChanged(true)"), bGotEditableFocus);
+	TestTrue(TEXT("Reported <input> bounds must be non-empty for candidate positioning"), ReportedBounds.Width() > 50 && ReportedBounds.Height() > 10);
+	TestEqual(TEXT("Committed CJK text via Slate IME must arrive cleanly in HTML <input>"), LastCommittedValue, ExpectedCjk);
 
 	Session->Close();
 	Session.Reset();

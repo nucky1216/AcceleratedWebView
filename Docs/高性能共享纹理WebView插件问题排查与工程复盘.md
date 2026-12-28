@@ -19,6 +19,7 @@
 | **#7** | Slate / 编辑器 | 打开 UMG 设计器崩溃 `Assertion failed: IsValid() [SharedPointer.h:1077]` | 已解决 | 编辑器多窗口 / PIE |
 | **#8** | 蓝图与测试接线 | `WBP_HUDTest` 与关卡既有 HUD 重叠、`Event Pre Construct` 误触发、首帧 `LoadURL` 竞态 | 已解决 / 有规范 | 蓝图集成与测试 |
 | **#9** | 输入穿透 / 拖拽 | 在前端面板上拖拽鼠标仍拖动 UE 3D 场景（祖先 `data-ue-passthrough` 误伤 + 拖拽/滚轮漏传） | 已解决（含回归用例） | Host JS 探针 + Slate 输入 |
+| **#10** | 输入法 / IME | 跨项目接入前端输入框缺少 Slate IME（中文候选框定位与组合上屏） | 已解决（DX12 + Vulkan 实测通过） | Slate `ITextInputMethodContext` + Host IPC |
 
 ---
 
@@ -195,6 +196,23 @@
      - 反向拖拽锁存：若是从透明 3D 场景按下发起拖拽（`!bMouseCapturedByUi && AnyMouseBtnDown`），扫过面板时保持 `HitTestInvisible`，镜头旋转不卡顿。
   3. **规范前端 HTML 透传标注**（`WebFrontend/DigitalTwinDashboard/index.html`）：仅在真正需要穿透的纯装饰/透明叶节点保留 `data-ue-passthrough="true"`，外层布局容器统一使用 CSS `pointer-events: none`。
   4. **新增自动化回归断言**（[AcceleratedWebViewAutomationTests.cpp](../Source/AcceleratedWebView/Private/Tests/AcceleratedWebViewAutomationTests.cpp)）：在 `LocalDashboardUrlAndThreeColumnPassthrough` 中新增真实 `SendMouseMove` + `AlphaAndCssHybrid` 三栏命中校验（左拦截、中穿透、右拦截）。
+
+---
+
+### 问题 #10：跨项目调试补齐 Slate IME（中文/CJK 输入法支持）
+
+- **现象与需求**：
+  - 将插件接入其他 UE 5.3 项目并在前端 `<input>` / `<textarea>` / 富文本中输入中文时，缺少 UE Slate `ITextInputMethodContext` 绑定，无法正常唤起系统输入法候选框或将中文组合文本上屏。
+- **解决方案**：
+  1. **跨进程 IME 协议扩展**（[AcceleratedWebViewIPCProtocol.h](../Source/AcceleratedWebViewCommon/Public/AcceleratedWebViewIPCProtocol.h)）：新增 UE→Host（`ImeSetComposition`、`ImeCommitText`、`ImeCancelComposition`）与 Host→UE（`ImeFocusChanged`、`ImeCompositionRangeChanged`、`ImeTextSelectionChanged`）6 条 POD 消息。
+  2. **Host 侧 CEF 128 双向桥接**（[HostCefClient.cpp](../Source/AcceleratedWebViewHost/HostCefClient.cpp)、[HostMain.cpp](../Source/AcceleratedWebViewHost/HostMain.cpp)）：
+     - Renderer 进程同时通过 `CefRenderProcessHandler::OnFocusedNodeChanged` 与 DOM `focusin`/`focusout`（兼容 Shadow DOM 与 `contenteditable`）上报当前可编辑元素的精确 CSS 边界；
+     - Browser 进程通过 `OnImeCompositionRangeChanged` / `OnTextSelectionChanged` 回传实时字符矩形与选区，并响应 `ImeSetComposition`（带实线下划线）/ `ImeCommitText` / `ImeCancelComposition`。
+  3. **模块化 Slate IME 处理器**（[AcceleratedWebViewImeHandler.h](../Source/AcceleratedWebView/Private/AcceleratedWebViewImeHandler.h) / [AcceleratedWebViewImeHandler.cpp](../Source/AcceleratedWebView/Private/AcceleratedWebViewImeHandler.cpp)）：
+     - 参考 UE 5.8 `FCEFTextInputMethodContext` 连续组合序列修复实现完整 `ITextInputMethodContext`；
+     - `GetTextBounds()` 采用三级回退定位（`CefCompositionBounds` → 焦点输入框 `FocusedElementBounds` → `ScreenBounds`）并严格按 `CachedGeometry` DPI 缩放，彻底消除首字候选框跳左上角；
+     - `SAcceleratedWebView` 过滤 `VK_PROCESSKEY (0xE5)` 并在 `IsComposing()` 期间抑制重复 `OnKeyChar`，防止中文双字。
+  4. **双 RHI 端到端实测通过**：新增 `AcceleratedWebView.IME.SlateImeCompositionAndChineseCommit` 自动化测试，在 **DX12 (`-d3ddebug`)** 与 **Vulkan (`-vulkan`)** 下均实测精准上报输入框坐标并成功上屏 `"你好世界"`（`EXIT CODE: 0`）。
 
 ---
 

@@ -103,6 +103,22 @@ namespace
 					return true;
 				}
 			}
+			else if (FuncName == "__awvReportImeFocus")
+			{
+				if (Arguments.size() >= 5 && Arguments[0]->IsBool())
+				{
+					CefRefPtr<CefProcessMessage> Msg = CefProcessMessage::Create("awv_ime_focus");
+					CefRefPtr<CefListValue> Args = Msg->GetArgumentList();
+					Args->SetBool(0, Arguments[0]->GetBoolValue());
+					Args->SetInt(1, Arguments[1]->IsInt() ? Arguments[1]->GetIntValue() : 0);
+					Args->SetInt(2, Arguments[2]->IsInt() ? Arguments[2]->GetIntValue() : 0);
+					Args->SetInt(3, Arguments[3]->IsInt() ? Arguments[3]->GetIntValue() : 0);
+					Args->SetInt(4, Arguments[4]->IsInt() ? Arguments[4]->GetIntValue() : 0);
+					Ctx->GetFrame()->SendProcessMessage(PID_BROWSER, Msg);
+					Retval = CefV8Value::CreateBool(true);
+					return true;
+				}
+			}
 			return false;
 		}
 
@@ -237,6 +253,36 @@ namespace
   window.addEventListener("mousedown", function(ev) {
     window.__awvProbeCssHit(ev.clientX, ev.clientY);
   }, { passive: true, capture: true });
+
+  // Slate IME editable focus tracker (covers standard inputs, textarea, contenteditable, and Shadow DOM)
+  function isEditableElement(el) {
+    if (!el || el.nodeType !== 1) return false;
+    var tag = (el.tagName || "").toUpperCase();
+    if (tag === "TEXTAREA") return !el.readOnly && !el.disabled;
+    if (tag === "INPUT") {
+      if (el.readOnly || el.disabled) return false;
+      var t = (el.type || "text").toLowerCase();
+      return t === "text" || t === "search" || t === "email" || t === "url" || t === "tel" || t === "password" || t === "number";
+    }
+    return !!el.isContentEditable;
+  }
+
+  function reportActiveImeFocus() {
+    if (typeof window.__awvReportImeFocus !== "function") return;
+    var active = document.activeElement;
+    while (active && active.shadowRoot && active.shadowRoot.activeElement) {
+      active = active.shadowRoot.activeElement;
+    }
+    if (isEditableElement(active)) {
+      var r = active.getBoundingClientRect ? active.getBoundingClientRect() : { left: 0, top: 0, width: 0, height: 0 };
+      window.__awvReportImeFocus(true, Math.round(r.left), Math.round(r.top), Math.round(r.width), Math.round(r.height));
+    } else {
+      window.__awvReportImeFocus(false, 0, 0, 0, 0);
+    }
+  }
+
+  window.addEventListener("focusin", function() { setTimeout(reportActiveImeFocus, 0); }, { passive: true, capture: true });
+  window.addEventListener("focusout", function() { setTimeout(reportActiveImeFocus, 0); }, { passive: true, capture: true });
 })();
 )JS";
 }
@@ -377,6 +423,17 @@ bool FAwvCefClient::OnProcessMessageReceived(
 		}
 		return true;
 	}
+	if (MsgName == "awv_ime_focus" && Args && Args->GetSize() >= 5 && PipeSend)
+	{
+		AWVProtocol::FImeFocusChangedPayload Payload = {};
+		Payload.bIsEditable = Args->GetBool(0) ? 1u : 0u;
+		Payload.ElementBounds.X = Args->GetInt(1);
+		Payload.ElementBounds.Y = Args->GetInt(2);
+		Payload.ElementBounds.Width = Args->GetInt(3);
+		Payload.ElementBounds.Height = Args->GetInt(4);
+		PipeSend(AWVProtocol::EPipeMessageType::ImeFocusChanged, ViewId, &Payload, sizeof(Payload));
+		return true;
+	}
 	if (MsgName == "awv_js_message" && Args && Args->GetSize() >= 2 && PipeSend)
 	{
 		const std::string EventName = Args->GetString(0).ToString();
@@ -463,6 +520,55 @@ void FAwvCefClient::OnAcceleratedPaint(
 		// still publish their final resting Alpha bitmask without waiting for a second paint!
 		CefPostDelayedTask(TID_UI, base::BindOnce(&FAwvCefClient::FlushPendingAlphaOnUiThread, CefRefPtr<FAwvCefClient>(this), 3), 16);
 	}
+}
+
+void FAwvCefClient::OnImeCompositionRangeChanged(
+	CefRefPtr<CefBrowser> /*InBrowser*/,
+	const CefRange& SelectedRange,
+	const RectList& CharacterBounds)
+{
+	if (!PipeSend)
+	{
+		return;
+	}
+
+	const uint32_t RectCount = static_cast<uint32_t>(std::min<size_t>(CharacterBounds.size(), 256u));
+	std::vector<uint8_t> Buf(sizeof(AWVProtocol::FImeCompositionRangeChangedHeader) + RectCount * sizeof(AWVProtocol::FImeRect));
+	auto* Header = reinterpret_cast<AWVProtocol::FImeCompositionRangeChangedHeader*>(Buf.data());
+	Header->SelectionFrom = SelectedRange.from;
+	Header->SelectionTo = SelectedRange.to;
+	Header->RectCount = RectCount;
+	Header->Reserved = 0;
+
+	if (RectCount > 0)
+	{
+		auto* OutRects = reinterpret_cast<AWVProtocol::FImeRect*>(Buf.data() + sizeof(*Header));
+		for (uint32_t i = 0; i < RectCount; ++i)
+		{
+			OutRects[i].X = CharacterBounds[i].x;
+			OutRects[i].Y = CharacterBounds[i].y;
+			OutRects[i].Width = CharacterBounds[i].width;
+			OutRects[i].Height = CharacterBounds[i].height;
+		}
+	}
+
+	PipeSend(AWVProtocol::EPipeMessageType::ImeCompositionRangeChanged, ViewId, Buf.data(), static_cast<uint32_t>(Buf.size()));
+}
+
+void FAwvCefClient::OnTextSelectionChanged(
+	CefRefPtr<CefBrowser> /*InBrowser*/,
+	const CefString& /*SelectedText*/,
+	const CefRange& SelectedRange)
+{
+	if (!PipeSend)
+	{
+		return;
+	}
+
+	AWVProtocol::FImeTextSelectionChangedPayload Payload = {};
+	Payload.SelectionFrom = SelectedRange.from;
+	Payload.SelectionTo = SelectedRange.to;
+	PipeSend(AWVProtocol::EPipeMessageType::ImeTextSelectionChanged, ViewId, &Payload, sizeof(Payload));
 }
 
 void FAwvCefClient::FlushPendingAlphaOnUiThread(int RetriesRemaining)
@@ -725,6 +831,36 @@ void FAwvCefApp::OnContextCreated(CefRefPtr<CefBrowser> /*Browser*/, CefRefPtr<C
 	CefRefPtr<FAwvV8Handler> Handler = new FAwvV8Handler();
 	Global->SetValue("__awvSendToUe", CefV8Value::CreateFunction("__awvSendToUe", Handler), V8_PROPERTY_ATTRIBUTE_READONLY);
 	Global->SetValue("__awvReportCssHit", CefV8Value::CreateFunction("__awvReportCssHit", Handler), V8_PROPERTY_ATTRIBUTE_READONLY);
+	Global->SetValue("__awvReportImeFocus", CefV8Value::CreateFunction("__awvReportImeFocus", Handler), V8_PROPERTY_ATTRIBUTE_READONLY);
 
 	Frame->ExecuteJavaScript(kAwvBootstrapJs, "awv://bootstrap.js", 0);
+}
+
+void FAwvCefApp::OnFocusedNodeChanged(CefRefPtr<CefBrowser> /*Browser*/, CefRefPtr<CefFrame> Frame, CefRefPtr<CefDOMNode> Node)
+{
+	if (!Frame)
+	{
+		return;
+	}
+
+	CefRefPtr<CefProcessMessage> Msg = CefProcessMessage::Create("awv_ime_focus");
+	CefRefPtr<CefListValue> Args = Msg->GetArgumentList();
+	if (Node && Node->IsEditable())
+	{
+		const CefRect Bounds = Node->GetElementBounds();
+		Args->SetBool(0, true);
+		Args->SetInt(1, Bounds.x);
+		Args->SetInt(2, Bounds.y);
+		Args->SetInt(3, Bounds.width);
+		Args->SetInt(4, Bounds.height);
+	}
+	else
+	{
+		Args->SetBool(0, false);
+		Args->SetInt(1, 0);
+		Args->SetInt(2, 0);
+		Args->SetInt(3, 0);
+		Args->SetInt(4, 0);
+	}
+	Frame->SendProcessMessage(PID_BROWSER, Msg);
 }

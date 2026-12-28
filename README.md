@@ -15,8 +15,9 @@
 - **零延迟全屏透明穿透（Alpha + CSS 双模态）**：
   - Host 侧 `RWStructuredBuffer<uint>` Compute Shader 直接将 1/8 降采样结果位打包为 1-bit Alpha 掩码（4K 仅 16 KB，实测 ~73 us），经双 Staging `DO_NOT_WAIT` + 16ms 静态帧冲刷异步写入共享内存；
   - 结合前端 CSS `pointer-events: none` / `data-ue-passthrough="true"` 探针与 Slate **双向拖拽锁存**（在前端控件拖拽/滚轮完全屏蔽 3D 场景，从透明 3D 场景拖拽扫过前端面板不抢焦）。
-- **开箱即用 UMG 控件与蓝图节点**：
+- **开箱即用 UMG 控件与完整 Slate IME 支持**：
   - Palette 分类 `WebView` → 拖入 `Accelerated WebView (GPU Shared)` 全屏锚定，在 `Event Construct` 直接调用 `LoadURL` 即可（内置首帧 `PendingUrl` 缓存，无需 `Delay`）；
+  - 完整实现 UE Slate `ITextInputMethodContext` + CEF 128 跨进程 IME 桥接，支持中文/日文/韩文输入法在 `<input>` / `<textarea>` / `contenteditable` / Shadow DOM 中正常组词上屏，候选窗按 DPI 缩放精准贴合输入框（首字不跳左上角）；
   - 支持目标帧率、鼠标穿透开关、Alpha 阈值、HitTest 模式、页面缩放、静音、右键菜单开关、键盘/滚轮开关、F12 DevTools、双向 JS 通信（`window.ue5(event, payload)` / `window.ue.send` / `window.ue.onMessage`）。
 
 ---
@@ -64,7 +65,7 @@ Win64 运行时所需的两项预编译二进制均通过 **GitHub Release (`v1.
 | Release 附件 (`v1.0.0`) | 压缩包体积 | 解压目标（自动被 `.gitignore` 忽略） | SHA-256 |
 | :--- | :---: | :--- | :--- |
 | [`CEF128Runtime-128.4.13-win64.zip`](https://github.com/nucky1216/AcceleratedWebView/releases/download/v1.0.0/CEF128Runtime-128.4.13-win64.zip) | `140.04 MB`（解压 `332.94 MB`） | `Binaries/Win64/CEF128Runtime/` | `EE69CF0468479EA78DC603FFD137DAF68CB6D06635738330760959314697ECCF` |
-| [`AcceleratedWebViewHost-win64.zip`](https://github.com/nucky1216/AcceleratedWebView/releases/download/v1.0.0/AcceleratedWebViewHost-win64.zip) | `261.68 KB`（解压 `885 KB`） | `Binaries/Win64/CEF128Host/AcceleratedWebViewHost.exe` | `B798192510541675881D80C98CE602E304CD1089EE3BB15732AA53BD5AE83631` |
+| [`AcceleratedWebViewHost-win64.zip`](https://github.com/nucky1216/AcceleratedWebView/releases/download/v1.0.0/AcceleratedWebViewHost-win64.zip) | `266.03 KB`（解压 `~900 KB`） | `Binaries/Win64/CEF128Host/AcceleratedWebViewHost.exe` | `82AD5FBE9D48C7C8E19657DFE7557956303CD50AFEB574ED32093EC0DB47EDD5` |
 
 #### 必需核心文件清单
 运行时目录根目录下至少应包含以下文件及 `Resources/locales/`（或 `locales/`）子目录：

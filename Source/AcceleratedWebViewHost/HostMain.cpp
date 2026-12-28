@@ -619,6 +619,64 @@ namespace
 					It->second->GetBrowser()->GetHost()->ShowDevTools(DevWinInfo, nullptr, DevSettings, CefPoint());
 				}
 				break;
+			case EPipeMessageType::ImeSetComposition:
+				if (Payload.size() >= sizeof(AWVProtocol::FImeSetCompositionPayloadHeader))
+				{
+					const auto* H = reinterpret_cast<const AWVProtocol::FImeSetCompositionPayloadHeader*>(Payload.data());
+					if (sizeof(*H) + H->TextByteLength <= Payload.size())
+					{
+						if (auto It = Views.find(ViewId); It != Views.end() && It->second->GetBrowser() && It->second->GetBrowser()->GetHost())
+						{
+							std::string Utf8Text(reinterpret_cast<const char*>(Payload.data() + sizeof(*H)), H->TextByteLength);
+							CefString CefText;
+							CefText.FromString(Utf8Text);
+
+							std::vector<CefCompositionUnderline> Underlines;
+							if (!CefText.empty())
+							{
+								CefCompositionUnderline Ul = {};
+								Ul.range = CefRange(0, static_cast<uint32_t>(CefText.length()));
+								Ul.color = 0xFF000000;
+								Ul.background_color = 0x00000000;
+								Ul.thick = 0;
+								Ul.style = CEF_CUS_SOLID;
+								Underlines.push_back(Ul);
+							}
+
+							const uint32_t MaxLen = static_cast<uint32_t>(CefText.length());
+							const uint32_t SelFrom = std::min(H->SelectionFrom, MaxLen);
+							const uint32_t SelTo = std::min(H->SelectionTo, MaxLen);
+							It->second->GetBrowser()->GetHost()->ImeSetComposition(
+								CefText,
+								Underlines,
+								CefRange(UINT32_MAX, UINT32_MAX),
+								CefRange(SelFrom, SelTo));
+						}
+					}
+				}
+				break;
+			case EPipeMessageType::ImeCommitText:
+				if (Payload.size() >= sizeof(AWVProtocol::FImeCommitTextPayloadHeader))
+				{
+					const auto* H = reinterpret_cast<const AWVProtocol::FImeCommitTextPayloadHeader*>(Payload.data());
+					if (sizeof(*H) + H->TextByteLength <= Payload.size())
+					{
+						if (auto It = Views.find(ViewId); It != Views.end() && It->second->GetBrowser() && It->second->GetBrowser()->GetHost())
+						{
+							std::string Utf8Text(reinterpret_cast<const char*>(Payload.data() + sizeof(*H)), H->TextByteLength);
+							CefString CefText;
+							CefText.FromString(Utf8Text);
+							It->second->GetBrowser()->GetHost()->ImeCommitText(CefText, CefRange(UINT32_MAX, UINT32_MAX), 0);
+						}
+					}
+				}
+				break;
+			case EPipeMessageType::ImeCancelComposition:
+				if (auto It = Views.find(ViewId); It != Views.end() && It->second->GetBrowser() && It->second->GetBrowser()->GetHost())
+				{
+					It->second->GetBrowser()->GetHost()->ImeCancelComposition();
+				}
+				break;
 			case EPipeMessageType::ShutdownHost:
 				RequestShutdown();
 				break;

@@ -17,6 +17,9 @@ DECLARE_DELEGATE_OneParam(FAwvOnTitleChanged, const FString& /*NewTitle*/);
 DECLARE_DELEGATE_FourParams(FAwvOnLoadStateChanged, bool /*bIsLoading*/, bool /*bCanGoBack*/, bool /*bCanGoForward*/, int32 /*HttpStatusCode*/);
 DECLARE_DELEGATE_FourParams(FAwvOnConsoleMessage, int32 /*Severity*/, int32 /*LineNumber*/, const FString& /*Source*/, const FString& /*Message*/);
 DECLARE_DELEGATE_TwoParams(FAwvOnJsMessage, const FString& /*EventName*/, const FString& /*JsonPayload*/);
+DECLARE_DELEGATE_TwoParams(FAwvOnImeFocusChanged, bool /*bIsEditable*/, const FIntRect& /*ElementBounds*/);
+DECLARE_DELEGATE_ThreeParams(FAwvOnImeCompositionRangeChanged, uint32 /*SelectionFrom*/, uint32 /*SelectionTo*/, const TArray<FIntRect>& /*CharacterBounds*/);
+DECLARE_DELEGATE_TwoParams(FAwvOnImeTextSelectionChanged, uint32 /*SelectionFrom*/, uint32 /*SelectionTo*/);
 
 /**
  * Per-view proxy linking a Slate/UMG WebView to its shared-memory view header, alpha bitmask,
@@ -66,6 +69,11 @@ public:
 	void SendKeyEvent(AWVProtocol::EKeyEventKind Kind, int32 WindowsKeyCode, int32 NativeKeyCode, uint32 Character, uint32 CefModifiers, bool bIsSystemKey);
 	void SendFocusChange(bool bFocused);
 
+	// Slate IME forwarding
+	void SendImeSetComposition(const FString& Text, uint32 SelectionFrom, uint32 SelectionTo);
+	void SendImeCommitText(const FString& Text);
+	void SendImeCancelComposition();
+
 	/**
 	 * Zero-latency synchronous O(1) hit-test evaluation on GameThread using lock-free shared memory
 	 * (1/8 GPU-downsampled Alpha bitmask + CSS pointer-events state).
@@ -94,6 +102,9 @@ public:
 	FAwvOnLoadStateChanged OnLoadStateChanged;
 	FAwvOnConsoleMessage OnConsoleMessage;
 	FAwvOnJsMessage OnJsMessage;
+	FAwvOnImeFocusChanged OnImeFocusChanged;
+	FAwvOnImeCompositionRangeChanged OnImeCompositionRangeChanged;
+	FAwvOnImeTextSelectionChanged OnImeTextSelectionChanged;
 
 private:
 	friend class FAcceleratedWebViewHostManager;
