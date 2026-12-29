@@ -56,6 +56,12 @@ public:
 	void SetAllowContextMenu(bool bAllow);
 	void OpenDevTools();
 
+	/** Returns the localhost Chrome Remote DevTools index URL (e.g. "http://127.0.0.1:9222") if enabled, else empty. */
+	FString GetRemoteDevToolsIndexUrl() const;
+
+	/** Queries localhost /json/list synchronously (with short timeout) to resolve the direct inspector URL for this view. */
+	FString ResolveRemoteDevToolsDirectUrl(int32 TimeoutMs = 250, FString* OutRawJson = nullptr) const;
+
 	const FString& GetCurrentUrl() const { return CurrentUrl; }
 	const FString& GetCurrentTitle() const { return CurrentTitle; }
 	bool IsLoading() const { return bIsLoading; }
@@ -165,6 +171,9 @@ public:
 	bool IsHostReady() const { return bHostReady.Load(); }
 	bool IsHostProcessRunning() const;
 	FString GetLastStartupError() const { return LastStartupError; }
+	int32 GetActiveDevToolsPort() const { return ActiveDevToolsPort; }
+	FString ResolveRemoteDevToolsDirectUrl(const FString& PreferredPageUrl, int32 TimeoutMs = 250, FString* OutRawJson = nullptr) const;
+	void OpenRemoteDevToolsInExternalBrowser(const FString& PreferredPageUrl) const;
 
 	TSharedPtr<FAcceleratedWebViewSession> CreateView(const FAcceleratedWebViewCreateOptions& Options, UAcceleratedWebViewTexture* TargetTexture);
 	void DestroyView(uint32 ViewId);
@@ -215,6 +224,7 @@ private:
 	void* PipeHandle = nullptr;
 	void* HostProcessHandle = nullptr;
 	uint32 HostPid = 0;
+	int32 ActiveDevToolsPort = 0;
 	void* WriteWakeEvent = nullptr;
 
 	TAtomic<bool> bStopThreads{ false };

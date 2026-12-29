@@ -33,9 +33,13 @@ public:
 	UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Performance", meta = (DisplayName = "默认渲染缩放比", ClampMin = "0.25", ClampMax = "2.0"))
 	float DefaultWebRenderScale = 1.0f;
 
-	/** Chrome Remote DevTools 远程调试端口（0 表示禁用，推荐 9222，启动后可在浏览器打开 http://localhost:9222 调试页面） */
+	/** Chrome Remote DevTools 远程调试端口（0 表示禁用，推荐 9222；端口被占用时自动向后顺延寻找空闲端口；按 F12 自动用外部浏览器打开完整前端控制台，打包版同样稳定零崩溃） */
 	UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Debug", meta = (DisplayName = "远程DevTools调试端口", ClampMin = "0", ClampMax = "65535"))
 	int32 RemoteDebuggingPort = 9222;
+
+	/** 优先通过外部系统浏览器打开远程 Chrome DevTools 控制台（强烈推荐开启，彻底避免 CEF 128+ OSR 进程内弹窗在打包版中崩溃或关闭控制台连带退出前端） */
+	UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Debug", meta = (DisplayName = "F12使用外部浏览器打开控制台"))
+	bool bPreferExternalBrowserDevTools = true;
 
 	/** 允许前端通过 awvlocal:// 流式协议（支持 HTTP 206 Range 跳转与循环）直接播放本地 MP4/H.264/WebM 背景视频 */
 	UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Media", meta = (DisplayName = "允许本地媒体流式协议 (awvlocal://)"))

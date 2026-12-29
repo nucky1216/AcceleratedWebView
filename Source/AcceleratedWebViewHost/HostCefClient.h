@@ -152,6 +152,7 @@ private:
 	std::atomic<bool> bMuteAudio{ false };
 	std::atomic<bool> bAllowContextMenu{ false };
 	std::atomic<bool> bAlphaFlushScheduled{ false };
+	std::atomic<bool> bClosingByHost{ false };
 	std::string LastTooltipUtf8;
 
 	std::unique_ptr<FHostViewSurfaceBridge> SurfaceBridge;
@@ -170,7 +171,7 @@ class FAwvCefApp
 	, public CefRenderProcessHandler
 {
 public:
-	FAwvCefApp(uint64_t InAdapterLuid, bool InbEnableGpuAcceleration);
+	FAwvCefApp(uint64_t InAdapterLuid, bool InbEnableGpuAcceleration, bool InbEnableRemoteDevTools = false);
 
 	virtual CefRefPtr<CefBrowserProcessHandler> GetBrowserProcessHandler() override { return this; }
 	virtual CefRefPtr<CefRenderProcessHandler> GetRenderProcessHandler() override { return this; }
@@ -183,6 +184,7 @@ public:
 private:
 	uint64_t AdapterLuid = 0;
 	bool bEnableGpuAcceleration = true;
+	bool bEnableRemoteDevTools = false;
 
 	IMPLEMENT_REFCOUNTING(FAwvCefApp);
 };

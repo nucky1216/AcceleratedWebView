@@ -429,6 +429,7 @@ void FAwvCefClient::ApplyBrowserZoomAndAudio()
 
 void FAwvCefClient::CloseBrowser(bool bForceClose)
 {
+	bClosingByHost.store(true);
 	if (Browser && Browser->GetHost())
 	{
 		Browser->GetHost()->CloseBrowser(bForceClose);
@@ -668,6 +669,12 @@ void FAwvCefClient::OnAfterCreated(CefRefPtr<CefBrowser> InBrowser)
 
 bool FAwvCefClient::DoClose(CefRefPtr<CefBrowser> /*InBrowser*/)
 {
+	// Block webpage JS window.close() (e.g. production anti-F12 scripts) from killing the embedded frontend!
+	// Only allow closing when initiated explicitly by UE / Host via CloseBrowser().
+	if (!bClosingByHost.load())
+	{
+		return true;
+	}
 	return false;
 }
 
@@ -825,9 +832,10 @@ void FAwvCefClient::OnLoadError(CefRefPtr<CefBrowser> /*InBrowser*/, CefRefPtr<C
 // FAwvCefApp
 // ---------------------------------------------------------------------------
 
-FAwvCefApp::FAwvCefApp(uint64_t InAdapterLuid, bool InbEnableGpuAcceleration)
+FAwvCefApp::FAwvCefApp(uint64_t InAdapterLuid, bool InbEnableGpuAcceleration, bool InbEnableRemoteDevTools)
 	: AdapterLuid(InAdapterLuid)
 	, bEnableGpuAcceleration(InbEnableGpuAcceleration)
+	, bEnableRemoteDevTools(InbEnableRemoteDevTools)
 {
 }
 
@@ -878,6 +886,11 @@ void FAwvCefApp::OnBeforeCommandLineProcessing(const CefString& /*ProcessType*/,
 	CommandLine->AppendSwitch("disable-sync");
 	CommandLine->AppendSwitchWithValue("ipc-connection-timeout", "120");
 	CommandLine->AppendSwitch("allow-file-access-from-files");
+	if (bEnableRemoteDevTools)
+	{
+		// Required by Chromium 111+ so external Chrome/Edge DevTools can attach over localhost WebSocket (avoids HTTP 403).
+		CommandLine->AppendSwitchWithValue("remote-allow-origins", "*");
+	}
 }
 
 void FAwvCefApp::OnContextCreated(CefRefPtr<CefBrowser> /*Browser*/, CefRefPtr<CefFrame> Frame, CefRefPtr<CefV8Context> Context)

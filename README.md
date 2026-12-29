@@ -216,3 +216,4 @@ git submodule add -b main git@github.com:nucky1216/AcceleratedWebView.git Plugin
 - [问题排查与工程复盘](Docs/高性能共享纹理WebView插件问题排查与工程复盘.md)
 - [Slate IME 与低延迟悬停/Tooltip 修复执行方案（跨环境 Agent 指南）](Docs/SlateIME与低延迟Tooltip修复执行方案.md)
 - [多显示器（副屏）与窗口化无法点击排查与修复指南](Docs/多显示器副屏与窗口化无法点击排查与修复指南.md)
+- [打包版 F12 控制台不退出改造与排查指南](Docs/打包版F12控制台不退出改造与排查指南.md)

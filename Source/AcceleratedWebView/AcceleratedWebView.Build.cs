@@ -28,6 +28,7 @@ public class AcceleratedWebView : ModuleRules
 		PrivateDependencyModuleNames.AddRange(new string[]
 		{
 			"ApplicationCore",
+			"Json",
 			"Projects",
 			"RHI",
 			"RenderCore"
@@ -35,6 +36,8 @@ public class AcceleratedWebView : ModuleRules
 
 		if (Target.Platform == UnrealTargetPlatform.Win64)
 		{
+			PublicSystemLibraries.Add("ws2_32.lib");
+
 			if (Target.Configuration != UnrealTargetConfiguration.Shipping)
 			{
 				PublicSystemLibraries.AddRange(new string[]

@@ -692,12 +692,24 @@ namespace
 				}
 				break;
 			case EPipeMessageType::OpenDevTools:
-				if (auto It = Views.find(ViewId); It != Views.end() && It->second->GetBrowser() && It->second->GetBrowser()->GetHost())
+				// NOTE: In CEF 128+ OSR (windowless Alloy) hosts, spawning a native popup via ShowDevTools(SetAsPopup(nullptr))
+				// can crash in packaged builds or trigger Chromium's "Last Browser Window Shutdown" bug when closed.
+				// When remote debugging is enabled (default), UE opens the full Chrome DevTools in the external browser instead.
+				// Only fall back to in-process ShowDevTools if remote debugging was explicitly disabled (DevToolsPort == 0),
+				// and always isolate it with a dedicated CefClient so it never interferes with the main OSR view.
+				if (Args.DevToolsPort <= 0)
 				{
-					CefWindowInfo DevWinInfo;
-					DevWinInfo.SetAsPopup(nullptr, "AcceleratedWebView DevTools");
-					CefBrowserSettings DevSettings;
-					It->second->GetBrowser()->GetHost()->ShowDevTools(DevWinInfo, nullptr, DevSettings, CefPoint());
+					if (auto It = Views.find(ViewId); It != Views.end() && It->second->GetBrowser() && It->second->GetBrowser()->GetHost())
+					{
+						class FDevToolsIsolatedClient final : public CefClient
+						{
+							IMPLEMENT_REFCOUNTING(FDevToolsIsolatedClient);
+						};
+						CefWindowInfo DevWinInfo;
+						DevWinInfo.SetAsPopup(nullptr, "AcceleratedWebView DevTools");
+						CefBrowserSettings DevSettings;
+						It->second->GetBrowser()->GetHost()->ShowDevTools(DevWinInfo, new FDevToolsIsolatedClient(), DevSettings, CefPoint());
+					}
 				}
 				break;
 			case EPipeMessageType::ImeSetComposition:
@@ -921,7 +933,7 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR /
 	}
 
 	CefMainArgs MainArgs(hInstance);
-	CefRefPtr<FAwvCefApp> App = new FAwvCefApp(Args.AdapterLuid, !Args.bDisableGpu);
+	CefRefPtr<FAwvCefApp> App = new FAwvCefApp(Args.AdapterLuid, !Args.bDisableGpu, Args.DevToolsPort > 0);
 
 	// Sub-processes (GPU / Renderer / Utility) execute and exit here cleanly.
 	const int SubExitCode = CefExecuteProcess(MainArgs, App, nullptr);

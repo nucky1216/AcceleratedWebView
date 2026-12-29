@@ -428,6 +428,11 @@ void UAcceleratedWebView::OpenDevTools()
 	}
 }
 
+FString UAcceleratedWebView::GetDevToolsURL() const
+{
+	return ActiveSession.IsValid() ? ActiveSession->GetRemoteDevToolsIndexUrl() : FString();
+}
+
 FString UAcceleratedWebView::GetCurrentURL() const
 {
 	return ActiveSession.IsValid() ? ActiveSession->GetCurrentUrl() : InitialURL;

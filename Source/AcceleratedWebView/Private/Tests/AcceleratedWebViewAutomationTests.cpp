@@ -950,4 +950,123 @@ bool FAwvLocalH264VideoEndToEndTest::RunTest(const FString& /*Parameters*/)
 #endif
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FAwvRemoteDevToolsAndCloseGuardTest,
+	"AcceleratedWebView.DevTools.RemoteConsoleAndCloseGuard",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::ProductFilter)
+
+bool FAwvRemoteDevToolsAndCloseGuardTest::RunTest(const FString& /*Parameters*/)
+{
+	if (!FApp::CanEverRender() || !GDynamicRHI || GDynamicRHI->GetInterfaceType() == ERHIInterfaceType::Null)
+	{
+		AddInfo(TEXT("Skipping live Remote DevTools test in headless NullRHI mode."));
+		return true;
+	}
+
+	UAcceleratedWebViewSubsystem* Subsystem = GEngine ? GEngine->GetEngineSubsystem<UAcceleratedWebViewSubsystem>() : nullptr;
+	if (!TestNotNull(TEXT("UAcceleratedWebViewSubsystem must exist"), Subsystem))
+	{
+		return false;
+	}
+
+	UAcceleratedWebViewTexture* TestTex = NewObject<UAcceleratedWebViewTexture>(GetTransientPackage(), NAME_None, RF_Transient);
+	TestTex->AddToRoot();
+	TestTex->UpdateResource();
+	FlushRenderingCommands();
+
+	const FString TestHtml = TEXT(
+		"<!DOCTYPE html><html><body style='margin:0;width:100vw;height:100vh;background:#102030;'>"
+		"<script>"
+		"window.addEventListener('load', () => { if(window.ue5) window.ue5('DevPageLoaded', '1'); });"
+		"</script></body></html>");
+
+	FAcceleratedWebViewCreateOptions Opts;
+	Opts.Width = 640;
+	Opts.Height = 360;
+	Opts.DeviceScaleFactor = 1.0f;
+	Opts.TargetFrameRate = 60;
+	Opts.bTransparentBackground = false;
+	Opts.bUseGpuSharedTexture = true;
+	Opts.InitialHtml = TestHtml;
+
+	TSharedPtr<FAcceleratedWebViewSession> Session = Subsystem->CreateWebViewSession(Opts, TestTex);
+	if (!TestTrue(TEXT("DevTools test session created"), Session.IsValid()))
+	{
+		TestTex->RemoveFromRoot();
+		return false;
+	}
+
+	bool bPageLoaded = false;
+	bool bAliveAfterWindowClose = false;
+	Session->OnJsMessage.BindLambda([&](const FString& EventName, const FString& /*Payload*/)
+	{
+		if (EventName == TEXT("DevPageLoaded"))        { bPageLoaded = true; }
+		else if (EventName == TEXT("StillAlivePing"))  { bAliveAfterWindowClose = true; }
+	});
+
+	const double StartSec = FPlatformTime::Seconds();
+	FString DirectDevToolsUrl;
+	FString RawJson;
+	bool bTriggeredWindowClose = false;
+	bool bSentAliveCheck = false;
+
+	while (FPlatformTime::Seconds() - StartSec < 8.0)
+	{
+		Subsystem->PumpMessagesNow();
+		Session->SyncLatestFrameToTexture();
+		FlushRenderingCommands();
+
+		if (bPageLoaded && DirectDevToolsUrl.IsEmpty())
+		{
+			FString JsonTmp;
+			const FString Candidate = Session->ResolveRemoteDevToolsDirectUrl(300, &JsonTmp);
+			if (!JsonTmp.IsEmpty() && Candidate.Contains(TEXT("devtools")))
+			{
+				DirectDevToolsUrl = Candidate;
+				RawJson = JsonTmp;
+			}
+		}
+
+		// Simulate a webpage anti-F12 script calling window.close(): DoClose MUST block it so the frontend never exits!
+		if (bPageLoaded && !DirectDevToolsUrl.IsEmpty() && !bTriggeredWindowClose)
+		{
+			bTriggeredWindowClose = true;
+			Session->ExecuteJavascript(TEXT("window.close();"));
+		}
+		else if (bTriggeredWindowClose && !bSentAliveCheck && (FPlatformTime::Seconds() - StartSec > 1.5))
+		{
+			bSentAliveCheck = true;
+			Session->ExecuteJavascript(TEXT("if (window.ue5) window.ue5('StillAlivePing', 'ok');"));
+		}
+
+		if (bAliveAfterWindowClose && !DirectDevToolsUrl.IsEmpty())
+		{
+			break;
+		}
+		FPlatformProcess::Sleep(0.05f);
+	}
+
+	const FString IndexUrl = Session->GetRemoteDevToolsIndexUrl();
+	AddInfo(FString::Printf(
+		TEXT("Live Remote DevTools Test -> IndexUrl=%s | DirectUrl=%s | JsonLen=%d | AliveAfterWindowClose=%d | HostReady=%d"),
+		*IndexUrl,
+		*DirectDevToolsUrl,
+		RawJson.Len(),
+		bAliveAfterWindowClose ? 1 : 0,
+		Subsystem->IsHostReady() ? 1 : 0));
+
+	TestFalse(TEXT("Remote DevTools index URL must be active (http://127.0.0.1:<port>)"), IndexUrl.IsEmpty());
+	TestTrue(TEXT("Remote DevTools /json/list MUST return a direct inspector URL for frontend console debugging"),
+		DirectDevToolsUrl.Contains(TEXT("devtools")) && RawJson.Contains(TEXT("webSocketDebuggerUrl")));
+	TestTrue(TEXT("Webpage calling window.close() MUST be blocked by DoClose so the embedded frontend stays alive"),
+		bAliveAfterWindowClose && Subsystem->IsHostReady());
+
+	Session->Close();
+	Session.Reset();
+	FlushRenderingCommands();
+	TestTex->RemoveFromRoot();
+	Subsystem->ShutdownHostProcess();
+	return true;
+}
+
 #endif // WITH_DEV_AUTOMATION_TESTS

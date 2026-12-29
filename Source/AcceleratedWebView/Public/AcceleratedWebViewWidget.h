@@ -198,9 +198,13 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "WebView|Performance & Audio", meta = (DisplayName = "设置网页静音"))
 	void SetAudioMuted(bool bMuted);
 
-	/** 弹出 Chromium DevTools 调试窗口 */
+	/** 弹出前端控制台 DevTools（默认通过外部浏览器安全打开远程 Chrome 控制台，打包版同样稳定零崩溃） */
 	UFUNCTION(BlueprintCallable, Category = "WebView|Debug", meta = (DisplayName = "打开开发者工具DevTools"))
 	void OpenDevTools();
+
+	/** 获取当前前端远程 Chrome 控制台调试地址（例如 http://127.0.0.1:9222），供前端同事在浏览器直接连接调试 */
+	UFUNCTION(BlueprintCallable, BlueprintPure, Category = "WebView|Debug", meta = (DisplayName = "获取控制台调试地址"))
+	FString GetDevToolsURL() const;
 
 	// ---- 状态查询纯节点 ----
 

@@ -32,6 +32,12 @@ static TAutoConsoleVariable<int32> CVarAwvLogStats(
 	TEXT("1: Log active WebView count and host telemetry every 2 seconds."),
 	ECVF_Default);
 
+static TAutoConsoleVariable<int32> CVarAwvMirrorConsoleToUeLog(
+	TEXT("awv.MirrorConsoleToUeLog"),
+	1,
+	TEXT("1: Mirror webpage console warnings/errors into LogAcceleratedWebView so packaged builds always preserve frontend diagnostics in Saved/Logs/."),
+	ECVF_Default);
+
 void UAcceleratedWebViewSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 {
 	Super::Initialize(Collection);
@@ -116,6 +122,11 @@ float UAcceleratedWebViewSubsystem::GetRenderScaleCVarOverride()
 bool UAcceleratedWebViewSubsystem::IsHitTestDebugOverlayEnabled()
 {
 	return CVarAwvHitTestDebugOverlay.GetValueOnGameThread() != 0;
+}
+
+bool UAcceleratedWebViewSubsystem::IsConsoleMirrorToUeLogEnabled()
+{
+	return CVarAwvMirrorConsoleToUeLog.GetValueOnGameThread() != 0;
 }
 
 bool UAcceleratedWebViewSubsystem::HandleTick(float DeltaTime)

@@ -268,6 +268,21 @@
 
 ---
 
+### 问题 #14：打包后运行的 UE 按下 F12 打开控制台导致内嵌前端退出
+
+- **现象与需求**：
+  - 在打包后运行的 UE 环境中，按下 `F12` 触发 DevTools 后内嵌前端直接退出/消失；同时业务要求**在打包环境中仍必须保留完整的前端控制台供前端同事调试**。
+- **根本原因**：
+  1. **CEF 128+ OSR 进程内 `ShowDevTools(SetAsPopup(nullptr, ...), nullptr)` 崩溃与关窗强杀**：CEF 128+ 移除旧 Alloy Runtime 后，在无窗口 OSR（Alloy Style）宿主进程中弹 Chrome Style 原生 DevTools 窗易因空父句柄/打包无窗启动标志触发崩溃，且关闭唯一原生窗口会触发 Chromium `Last Browser Window Shutdown` 强杀全部 OSR Renderer；
+  2. **打包产物资源遗漏与前端生产包 `window.close()` 误关**：漏打 `resources.pak` / `locales/*.pak` 会在按 F12 时触发 `ResourceBundle` `CHECK` 崩溃；生产包反调试脚本监听 F12 调 `window.close()` 会被默认 `DoClose() -> false` 放行直接关掉主页面；
+  3. **Chromium 111+ / 136+ 远程调试前置条件**：未加 `--remote-allow-origins=*` 会导致外部浏览器连 DevTools WebSocket 报 `403`，未自动顺延空闲端口会导致多开端口冲突。
+- **解决方案**（详见专项文档 [打包版F12控制台不退出改造与排查指南.md](./打包版F12控制台不退出改造与排查指南.md)）：
+  1. **零崩溃外部浏览器直达完整控制台**：UE 侧启动 Host 前自动探测空闲端口（默认从 `9222` 向后顺延 32 个端口），Host 侧开启 `remote_debugging_port` + `--remote-allow-origins=*`；按 `F12` 或调 `OpenDevTools()` 时后台查询 `http://127.0.0.1:<Port>/json/list` 解析直达 `devtoolsFrontendUrl` 并用系统默认浏览器打开完整 Chrome DevTools（同时新增蓝图纯节点 `GetDevToolsURL()`）；
+  2. **`DoClose` 防前端误关 + 隔离进程内兜底**：[HostCefClient.cpp](../Source/AcceleratedWebViewHost/HostCefClient.cpp) 仅在 UE 主动 `CloseBrowser()` 时放行 `DoClose()`，拦截网页 JS `window.close()`；仅当用户显式将 `RemoteDebuggingPort = 0` 时才走带独立 `CefClient` 的进程内 `ShowDevTools`；
+  3. **控制台报错日志镜像留痕**：新增 CVar `awv.MirrorConsoleToUeLog`（默认 `1`），将前端 `console.warn/error` 同步写入 `LogAcceleratedWebView`；并补充端到端自动化用例 `AcceleratedWebView.DevTools.RemoteConsoleAndCloseGuard`。
+
+---
+
 ## 6. 后续开发防复发红线清单（Checklist）
 
 1. **导入外部原生 GPU 资源**：D3D12/D3D11 必须传 `ETextureCreateFlags::Shared`；跨线程/跨 API 资源销毁前，必须在 **RenderThread**（而非 `EnqueueLambda` 内）执行 `FlushRHIThreadFlushResources` → `BlockUntilGPUIdle` → `FlushRHIThreadFlushResources`。

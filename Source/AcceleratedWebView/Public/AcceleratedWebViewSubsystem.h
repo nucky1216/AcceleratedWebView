@@ -49,6 +49,7 @@ public:
 	static bool IsGpuSharedTextureCVarEnabled();
 	static float GetRenderScaleCVarOverride();
 	static bool IsHitTestDebugOverlayEnabled();
+	static bool IsConsoleMirrorToUeLogEnabled();
 
 private:
 	bool HandleTick(float DeltaTime);

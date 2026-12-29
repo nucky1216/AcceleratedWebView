@@ -3,17 +3,23 @@
 #include "AcceleratedWebViewHostClient.h"
 #include "AcceleratedWebViewModule.h"
 #include "AcceleratedWebViewSettings.h"
+#include "AcceleratedWebViewSubsystem.h"
 #include "AcceleratedWebViewRHIBridge.h"
 #include "AcceleratedWebViewTexture.h"
 
+#include "Async/Async.h"
 #include "HAL/PlatformProcess.h"
 #include "HAL/RunnableThread.h"
 #include "Misc/Guid.h"
 #include "Misc/Paths.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
+#include "Serialization/JsonReader.h"
+#include "Serialization/JsonSerializer.h"
 
 #if PLATFORM_WINDOWS
 #include "Windows/AllowWindowsPlatformTypes.h"
+#include <winsock2.h>
+#include <ws2tcpip.h>
 #include <windows.h>
 #include "Windows/HideWindowsPlatformTypes.h"
 #endif
@@ -21,6 +27,143 @@
 namespace
 {
 #if PLATFORM_WINDOWS
+	struct FAwvWinsockInitGuard
+	{
+		bool bOk = false;
+		FAwvWinsockInitGuard()
+		{
+			WSADATA WsaData = {};
+			bOk = (::WSAStartup(MAKEWORD(2, 2), &WsaData) == 0);
+		}
+		~FAwvWinsockInitGuard()
+		{
+			if (bOk)
+			{
+				::WSACleanup();
+			}
+		}
+	};
+
+	int32 FindAvailableLocalTcpPort(int32 PreferredPort, int32 MaxProbeCount = 32)
+	{
+		if (PreferredPort <= 0 || PreferredPort > 65535)
+		{
+			return 0;
+		}
+		FAwvWinsockInitGuard Wsa;
+		if (!Wsa.bOk)
+		{
+			return PreferredPort;
+		}
+
+		for (int32 Offset = 0; Offset < MaxProbeCount; ++Offset)
+		{
+			const int32 Candidate = PreferredPort + Offset;
+			if (Candidate > 65535)
+			{
+				break;
+			}
+			SOCKET Sock = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+			if (Sock == INVALID_SOCKET)
+			{
+				continue;
+			}
+			sockaddr_in Addr = {};
+			Addr.sin_family = AF_INET;
+			Addr.sin_addr.s_addr = ::htonl(INADDR_LOOPBACK);
+			Addr.sin_port = ::htons(static_cast<u_short>(Candidate));
+			const bool bFree = (::bind(Sock, reinterpret_cast<const sockaddr*>(&Addr), sizeof(Addr)) == 0);
+			::closesocket(Sock);
+			if (bFree)
+			{
+				return Candidate;
+			}
+		}
+		return PreferredPort;
+	}
+
+	bool HttpGetLocalhostText(int32 Port, const ANSICHAR* Path, int32 TimeoutMs, FString& OutBody)
+	{
+		OutBody.Reset();
+		if (Port <= 0 || Port > 65535)
+		{
+			return false;
+		}
+		FAwvWinsockInitGuard Wsa;
+		if (!Wsa.bOk)
+		{
+			return false;
+		}
+
+		SOCKET Sock = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+		if (Sock == INVALID_SOCKET)
+		{
+			return false;
+		}
+
+		const DWORD Tv = static_cast<DWORD>(FMath::Clamp(TimeoutMs, 50, 5000));
+		::setsockopt(Sock, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&Tv), sizeof(Tv));
+		::setsockopt(Sock, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&Tv), sizeof(Tv));
+
+		sockaddr_in Addr = {};
+		Addr.sin_family = AF_INET;
+		Addr.sin_addr.s_addr = ::htonl(INADDR_LOOPBACK);
+		Addr.sin_port = ::htons(static_cast<u_short>(Port));
+
+		if (::connect(Sock, reinterpret_cast<const sockaddr*>(&Addr), sizeof(Addr)) != 0)
+		{
+			::closesocket(Sock);
+			return false;
+		}
+
+		const FString ReqStr = FString::Printf(
+			TEXT("GET %s HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nConnection: close\r\n\r\n"),
+			UTF8_TO_TCHAR(Path),
+			Port);
+		FTCHARToUTF8 ReqUtf8(*ReqStr);
+		if (::send(Sock, ReqUtf8.Get(), ReqUtf8.Length(), 0) <= 0)
+		{
+			::closesocket(Sock);
+			return false;
+		}
+
+		TArray<uint8> RawResp;
+		uint8 Chunk[4096];
+		while (true)
+		{
+			const int32 RecvLen = ::recv(Sock, reinterpret_cast<char*>(Chunk), sizeof(Chunk), 0);
+			if (RecvLen <= 0)
+			{
+				break;
+			}
+			RawResp.Append(Chunk, RecvLen);
+			if (RawResp.Num() > 512 * 1024)
+			{
+				break;
+			}
+		}
+		::closesocket(Sock);
+
+		if (RawResp.Num() == 0)
+		{
+			return false;
+		}
+		RawResp.Add(0);
+		const FString FullResp(UTF8_TO_TCHAR(reinterpret_cast<const ANSICHAR*>(RawResp.GetData())));
+		int32 HeaderEndIdx = FullResp.Find(TEXT("\r\n\r\n"));
+		if (HeaderEndIdx == INDEX_NONE)
+		{
+			return false;
+		}
+		const FString HeaderPart = FullResp.Left(HeaderEndIdx);
+		if (!HeaderPart.Contains(TEXT(" 200 ")))
+		{
+			return false;
+		}
+		OutBody = FullResp.Mid(HeaderEndIdx + 4);
+		return true;
+	}
+
 	bool ReadExactOverlapped(HANDLE Pipe, HANDLE IoEvent, void* Dst, uint32 Size, const TAtomic<bool>& bStop)
 	{
 		uint8* Ptr = static_cast<uint8*>(Dst);
@@ -321,8 +464,37 @@ void FAcceleratedWebViewSession::OpenDevTools()
 	if (bClosed) return;
 	if (TSharedPtr<FAcceleratedWebViewHostManager> Mgr = HostManagerWeak.Pin())
 	{
+		const UAcceleratedWebViewSettings* Settings = GetDefault<UAcceleratedWebViewSettings>();
+		const bool bUseExternalBrowser = Settings && Settings->bPreferExternalBrowserDevTools && (Mgr->GetActiveDevToolsPort() > 0);
+		if (bUseExternalBrowser)
+		{
+			Mgr->OpenRemoteDevToolsInExternalBrowser(CurrentUrl);
+			return;
+		}
 		Mgr->SendPacket(AWVProtocol::EPipeMessageType::OpenDevTools, ViewId, nullptr, 0);
 	}
+}
+
+FString FAcceleratedWebViewSession::GetRemoteDevToolsIndexUrl() const
+{
+	if (TSharedPtr<FAcceleratedWebViewHostManager> Mgr = HostManagerWeak.Pin())
+	{
+		const int32 Port = Mgr->GetActiveDevToolsPort();
+		if (Port > 0)
+		{
+			return FString::Printf(TEXT("http://127.0.0.1:%d"), Port);
+		}
+	}
+	return FString();
+}
+
+FString FAcceleratedWebViewSession::ResolveRemoteDevToolsDirectUrl(int32 TimeoutMs, FString* OutRawJson) const
+{
+	if (TSharedPtr<FAcceleratedWebViewHostManager> Mgr = HostManagerWeak.Pin())
+	{
+		return Mgr->ResolveRemoteDevToolsDirectUrl(CurrentUrl, TimeoutMs, OutRawJson);
+	}
+	return FString();
 }
 
 void FAcceleratedWebViewSession::SendMouseMove(int32 CssX, int32 CssY, uint32 CefModifiers, bool bQueryCssHitTest)
@@ -935,9 +1107,12 @@ bool FAcceleratedWebViewHostManager::EnsureHostStarted()
 		*CacheDir,
 		*ProjectDirFull);
 
-	if (Settings->RemoteDebuggingPort > 0)
+	ActiveDevToolsPort = (Settings->RemoteDebuggingPort > 0)
+		? FindAvailableLocalTcpPort(Settings->RemoteDebuggingPort, 32)
+		: 0;
+	if (ActiveDevToolsPort > 0)
 	{
-		CmdLine += FString::Printf(TEXT(" --devtools-port=%d"), Settings->RemoteDebuggingPort);
+		CmdLine += FString::Printf(TEXT(" --devtools-port=%d"), ActiveDevToolsPort);
 	}
 	if (!Settings->bEnableLocalMediaScheme)
 	{
@@ -981,8 +1156,8 @@ bool FAcceleratedWebViewHostManager::EnsureHostStarted()
 	HostProcessHandle = ProcInfo.hProcess;
 	HostPid = ProcInfo.dwProcessId;
 
-	UE_LOG(LogAcceleratedWebView, Log, TEXT("Launched CEF 128 Host (PID=%u, RHI=%s, AdapterLUID=%u:%u, CefRuntime=%s)"),
-		HostPid, *FAcceleratedWebViewRHIBridge::GetActiveRHIName(), LuidHigh, LuidLow, *CefRuntimeDir);
+	UE_LOG(LogAcceleratedWebView, Log, TEXT("Launched CEF Host (PID=%u, RHI=%s, AdapterLUID=%u:%u, DevTools=http://127.0.0.1:%d, CefRuntime=%s)"),
+		HostPid, *FAcceleratedWebViewRHIBridge::GetActiveRHIName(), LuidHigh, LuidLow, ActiveDevToolsPort, *CefRuntimeDir);
 	return true;
 #else
 	return false;
@@ -1045,6 +1220,7 @@ void FAcceleratedWebViewHostManager::Shutdown()
 		HostProcessHandle = nullptr;
 		HostPid = 0;
 	}
+	ActiveDevToolsPort = 0;
 #endif
 
 	bPipeConnected.Store(false);
@@ -1355,6 +1531,18 @@ void FAcceleratedWebViewHostManager::HandleIncomingPacket_GameThread(FIncomingPa
 				const ANSICHAR* MsgPtr = SrcPtr + H->SourceByteLength;
 				FString SourceStr = FString(FUTF8ToTCHAR(SrcPtr, static_cast<int32>(H->SourceByteLength)));
 				FString MsgStr = FString(FUTF8ToTCHAR(MsgPtr, static_cast<int32>(H->MessageByteLength)));
+				if (UAcceleratedWebViewSubsystem::IsConsoleMirrorToUeLogEnabled())
+				{
+					// CEF cef_log_severity_t: 3 = WARNING, 4 = ERROR, 5 = FATAL
+					if (H->Severity >= 4)
+					{
+						UE_LOG(LogAcceleratedWebView, Error, TEXT("[WebConsole] %s (%s:%d)"), *MsgStr, *SourceStr, H->LineNumber);
+					}
+					else if (H->Severity == 3)
+					{
+						UE_LOG(LogAcceleratedWebView, Warning, TEXT("[WebConsole] %s (%s:%d)"), *MsgStr, *SourceStr, H->LineNumber);
+					}
+				}
 				Session->OnConsoleMessage.ExecuteIfBound(H->Severity, H->LineNumber, SourceStr, MsgStr);
 			}
 		}
@@ -1431,6 +1619,127 @@ void FAcceleratedWebViewHostManager::HandleIncomingPacket_GameThread(FIncomingPa
 	default:
 		break;
 	}
+}
+
+FString FAcceleratedWebViewHostManager::ResolveRemoteDevToolsDirectUrl(const FString& PreferredPageUrl, int32 TimeoutMs, FString* OutRawJson) const
+{
+	if (ActiveDevToolsPort <= 0)
+	{
+		return FString();
+	}
+
+	const FString BaseUrl = FString::Printf(TEXT("http://127.0.0.1:%d"), ActiveDevToolsPort);
+#if PLATFORM_WINDOWS
+	FString JsonBody;
+	if (!HttpGetLocalhostText(ActiveDevToolsPort, "/json/list", TimeoutMs, JsonBody))
+	{
+		return BaseUrl;
+	}
+	if (OutRawJson)
+	{
+		*OutRawJson = JsonBody;
+	}
+
+	TArray<TSharedPtr<FJsonValue>> Items;
+	TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(JsonBody);
+	if (!FJsonSerializer::Deserialize(Reader, Items))
+	{
+		return BaseUrl;
+	}
+
+	// Probe once whether this CEF runtime serves bundled offline DevTools at /devtools/inspector.html
+	// (avoids unreachable https://chrome-devtools-frontend.appspot.com/ in offline/intranet/China packaged deployments!)
+	FString ProbeInspectorBody;
+	const bool bHasLocalOfflineInspector = HttpGetLocalhostText(ActiveDevToolsPort, "/devtools/inspector.html", TimeoutMs, ProbeInspectorBody);
+
+	FString FallbackFrontend;
+	for (const TSharedPtr<FJsonValue>& Val : Items)
+	{
+		const TSharedPtr<FJsonObject>* ObjPtr = nullptr;
+		if (!Val.IsValid() || !Val->TryGetObject(ObjPtr) || !ObjPtr || !(*ObjPtr).IsValid())
+		{
+			continue;
+		}
+		const TSharedPtr<FJsonObject>& Obj = *ObjPtr;
+		FString TypeStr;
+		Obj->TryGetStringField(TEXT("type"), TypeStr);
+		if (!TypeStr.Equals(TEXT("page"), ESearchCase::IgnoreCase))
+		{
+			continue;
+		}
+
+		FString PageId;
+		Obj->TryGetStringField(TEXT("id"), PageId);
+
+		FString FrontendUrl;
+		Obj->TryGetStringField(TEXT("devtoolsFrontendUrl"), FrontendUrl);
+
+		FString FullInspectorUrl;
+		if (bHasLocalOfflineInspector && !PageId.IsEmpty())
+		{
+			// 100% offline localhost DevTools served directly from CEF's bundled resources.pak!
+			FullInspectorUrl = FString::Printf(
+				TEXT("http://127.0.0.1:%d/devtools/inspector.html?ws=127.0.0.1:%d/devtools/page/%s"),
+				ActiveDevToolsPort,
+				ActiveDevToolsPort,
+				*PageId);
+		}
+		else if (!FrontendUrl.IsEmpty())
+		{
+			FullInspectorUrl = FrontendUrl.StartsWith(TEXT("/"))
+				? (BaseUrl + FrontendUrl)
+				: FrontendUrl;
+		}
+		else
+		{
+			continue;
+		}
+
+		if (FallbackFrontend.IsEmpty())
+		{
+			FallbackFrontend = FullInspectorUrl;
+		}
+
+		FString PageUrl;
+		Obj->TryGetStringField(TEXT("url"), PageUrl);
+		if (!PreferredPageUrl.IsEmpty() && PageUrl.Equals(PreferredPageUrl, ESearchCase::IgnoreCase))
+		{
+			return FullInspectorUrl;
+		}
+	}
+
+	return !FallbackFrontend.IsEmpty() ? FallbackFrontend : BaseUrl;
+#else
+	return BaseUrl;
+#endif
+}
+
+void FAcceleratedWebViewHostManager::OpenRemoteDevToolsInExternalBrowser(const FString& PreferredPageUrl) const
+{
+	if (ActiveDevToolsPort <= 0)
+	{
+		return;
+	}
+
+	const int32 PortCopy = ActiveDevToolsPort;
+	const FString UrlCopy = PreferredPageUrl;
+	TWeakPtr<const FAcceleratedWebViewHostManager> WeakSelf = AsShared();
+
+	Async(EAsyncExecution::ThreadPool, [WeakSelf, PortCopy, UrlCopy]()
+	{
+		FString TargetUrl = FString::Printf(TEXT("http://127.0.0.1:%d"), PortCopy);
+		if (TSharedPtr<const FAcceleratedWebViewHostManager> Self = WeakSelf.Pin())
+		{
+			const FString DirectUrl = Self->ResolveRemoteDevToolsDirectUrl(UrlCopy, 300, nullptr);
+			if (!DirectUrl.IsEmpty())
+			{
+				TargetUrl = DirectUrl;
+			}
+		}
+
+		UE_LOG(LogAcceleratedWebView, Display, TEXT("[AWV DevTools] Opening frontend DevTools console in external browser: %s"), *TargetUrl);
+		FPlatformProcess::LaunchURL(*TargetUrl, nullptr, nullptr);
+	});
 }
 
 void FAcceleratedWebViewHostManager::BroadcastGlobalConfig(bool bUseGpuSharedTexture, float /*RenderScaleOverride*/)
